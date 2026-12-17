@@ -42,5 +42,6 @@ return [
 
     'validation' => [
         'duplicate' => 'Ya existe una entrevista para esta postulación con la misma fecha y tipo.',
+        'application_change_with_events_not_allowed' => 'No se puede cambiar la postulación de una entrevista que tiene eventos asociados.',
     ],
 ];

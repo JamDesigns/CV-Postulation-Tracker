@@ -42,5 +42,6 @@ return [
 
     'validation' => [
         'duplicate' => 'An interview already exists for this application with the same date and type.',
+        'application_change_with_events_not_allowed' => 'The application cannot be changed for an interview with associated events.',
     ],
 ];

@@ -8,6 +8,7 @@ use App\Enums\TechnicalAssessmentModality;
 use App\Enums\TechnicalAssessmentResult;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
+use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -67,31 +68,24 @@ class TechnicalAssessment extends Model
                 return;
             }
 
-            $occurredAt = $assessment->received_at
-                ?? $assessment->finished_at
-                ?? $assessment->scheduled_at
-                ?? $assessment->created_at;
+            $occurredAt = $assessment->status === TechnicalAssessmentStatus::Finished
+                ? ($assessment->finished_at
+                    ?? $assessment->received_at
+                    ?? $assessment->created_at)
+                : ($assessment->received_at
+                    ?? $assessment->created_at);
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('occurred_at', '>', $occurredAt)
-                ->exists();
+            if ($occurredAt === null) {
+                return;
+            }
 
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('interview_at', '>', $occurredAt)
-                ->exists();
+            $timeline = app(ApplicationTimelineService::class);
 
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where('id', '!=', $assessment->getKey())
-                ->where(function ($query) use ($occurredAt): void {
-                    $query->where('received_at', '>', $occurredAt)
-                        ->orWhere(function ($query) use ($occurredAt): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $occurredAt);
-                        });
-                })
-                ->exists();
-
-            if ($hasNewerEvent || $hasNewerInterview || $hasNewerAssessment) {
+            if ($timeline->hasNewerActivity(
+                $jobApplication,
+                $occurredAt,
+                $assessment,
+            )) {
                 return;
             }
 
@@ -129,26 +123,13 @@ class TechnicalAssessment extends Model
 
             $occurredAt = $assessment->finished_at ?? now();
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('occurred_at', '>', $occurredAt)
-                ->exists();
+            $timeline = app(ApplicationTimelineService::class);
 
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('interview_at', '>', $occurredAt)
-                ->exists();
-
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where('id', '!=', $assessment->getKey())
-                ->where(function ($query) use ($occurredAt): void {
-                    $query->where('received_at', '>', $occurredAt)
-                        ->orWhere(function ($query) use ($occurredAt): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $occurredAt);
-                        });
-                })
-                ->exists();
-
-            if ($hasNewerEvent || $hasNewerInterview || $hasNewerAssessment) {
+            if ($timeline->hasNewerActivity(
+                $jobApplication,
+                $occurredAt,
+                $assessment,
+            )) {
                 return;
             }
 
@@ -160,7 +141,6 @@ class TechnicalAssessment extends Model
                 'next_action_at' => null,
             ])->save();
         });
-
     }
 
     public function jobApplication(): BelongsTo
