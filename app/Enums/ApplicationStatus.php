@@ -30,6 +30,11 @@ enum ApplicationStatus: string
         };
     }
 
+    public function isLegacy(): bool
+    {
+        return $this === self::FollowUpSent;
+    }
+
     public function nextStep(?string $locale = null): ?string
     {
         return match ($this) {
@@ -43,6 +48,21 @@ enum ApplicationStatus: string
             self::Paused => __('job-applications.quick_actions.next_steps.review_paused_application', [], $locale),
             self::Rejected, self::Hired => null,
         };
+    }
+
+    public static function activeCases(): array
+    {
+        return array_values(array_filter(
+            self::cases(),
+            fn (self $status): bool => ! $status->isLegacy(),
+        ));
+    }
+
+    public static function activeOptions(): array
+    {
+        return collect(self::activeCases())
+            ->mapWithKeys(fn (self $status) => [$status->value => $status->label()])
+            ->all();
     }
 
     public static function options(): array

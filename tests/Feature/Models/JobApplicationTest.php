@@ -756,19 +756,19 @@ test('it clears the rejection reason when the application is reopened', function
     ]);
 
     $jobApplication->forceFill([
-        'status' => ApplicationStatus::FollowUpSent,
+        'status' => ApplicationStatus::Sent,
     ])->save();
 
     $jobApplication->refresh();
 
     expect($jobApplication->status)
-        ->toBe(ApplicationStatus::FollowUpSent)
+        ->toBe(ApplicationStatus::Sent)
         ->and($jobApplication->rejection_reason)
         ->toBeNull();
 
     assertDatabaseHas('job_applications', [
         'id' => $jobApplication->id,
-        'status' => ApplicationStatus::FollowUpSent->value,
+        'status' => ApplicationStatus::Sent->value,
         'rejection_reason' => null,
     ]);
 });
@@ -838,3 +838,100 @@ test('it allows the same company and job title when the URLs are different', fun
     expect($firstApplication->id)
         ->not->toBe($secondApplication->id);
 });
+
+test('it rejects creating an application with a legacy status', function () {
+    expect(fn () => JobApplication::query()->create([
+        'company_id' => companyId('Legacy Status Creation Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::FollowUpSent,
+    ]))->toThrow(ValidationException::class);
+
+    assertDatabaseCount('job_applications', 0);
+});
+
+test('it rejects changing an active application to a legacy status', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Legacy Status Transition Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    expect(fn () => $application->forceFill([
+        'status' => ApplicationStatus::FollowUpSent,
+    ])->save())->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it allows updating an existing legacy application without changing its status', function () {
+    $application = createLegacyApplication([
+        'company_id' => companyId('Legacy Status Update Company'),
+        'job_title' => 'Full Stack Developer',
+    ]);
+
+    $application->forceFill([
+        'job_title' => 'Senior Full Stack Developer',
+    ])->save();
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::FollowUpSent)
+        ->and($application->job_title)
+        ->toBe('Senior Full Stack Developer');
+});
+
+test('it allows replacing a legacy status with an active status', function () {
+    $application = createLegacyApplication([
+        'company_id' => companyId('Legacy Status Replacement Company'),
+        'job_title' => 'Full Stack Developer',
+    ]);
+
+    $application->forceFill([
+        'status' => ApplicationStatus::Sent,
+    ])->save();
+
+    expect($application->refresh()->status)
+        ->toBe(ApplicationStatus::Sent);
+});
+
+test('it allows creating an application with any active status', function (
+    ApplicationStatus $status,
+) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Active Status Creation Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => $status,
+    ]);
+
+    expect($application->refresh()->status)
+        ->toBe($status);
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Sent,
+    ApplicationStatus::Responded,
+    ApplicationStatus::Interview,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::WaitingFeedback,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('it returns a translated validation error when assigning a legacy status', function (
+    string $locale,
+) {
+    app()->setLocale($locale);
+
+    expect(fn () => JobApplication::query()->create([
+        'company_id' => companyId('Legacy Status Validation Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::FollowUpSent,
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-applications.validation.legacy_status_not_allowed'),
+    );
+})->with(require __DIR__.'/../../../config/locales.php');

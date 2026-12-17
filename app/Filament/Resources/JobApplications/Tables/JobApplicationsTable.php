@@ -16,6 +16,7 @@ use App\Filament\Resources\Contacts\Schemas\ContactForm;
 use App\Models\Contact;
 use App\Models\JobApplication;
 use App\Models\JobApplicationContact;
+use App\Services\ApplicationTransitionService;
 use App\Support\CurrencyFormatter;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -189,7 +190,7 @@ class JobApplicationsTable
             ->filters([
                 SelectFilter::make('status')
                     ->label(__('job-applications.fields.status'))
-                    ->options(ApplicationStatus::options()),
+                    ->options(ApplicationStatus::activeOptions()),
 
                 SelectFilter::make('rejection_reason')
                     ->label(__('job-applications.fields.rejection_reason'))
@@ -357,10 +358,17 @@ class JobApplicationsTable
                         ->icon(Heroicon::PaperAirplane)
                         ->color('success')
                         ->requiresConfirmation()
-                        ->visible(fn ($record): bool => $record->status === ApplicationStatus::Pending
-                            && $record->cv_version_id !== null)
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)
+                            ->canMarkAsSent($record->status) && $record->cv_version_id !== null
+                        )
                         ->action(function ($record): void {
                             $previousStatus = $record->status;
+                            app(ApplicationTransitionService::class)
+                                ->ensureCanMarkAsSent($previousStatus);
+
+                            app(ApplicationTransitionService::class)
+                                ->ensureHasCvVersion($record->cv_version_id);
+
                             $locale = app()->getLocale();
                             $nextStep = __(
                                 'job-applications.quick_actions.next_steps.send_follow_up',
@@ -496,15 +504,14 @@ class JobApplicationsTable
                                 ])
                                 ->autosize(),
                         ])
-                        ->visible(fn ($record): bool => in_array($record->status, [
-                            ApplicationStatus::Sent,
-                            ApplicationStatus::Responded,
-                            ApplicationStatus::Interview,
-                            ApplicationStatus::FollowUpSent,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)
+                            ->canMarkAsTechnicalTest($record->status)
+                        )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
                             $previousStatus = $record->status;
+                            app(ApplicationTransitionService::class)
+                                ->ensureCanMarkAsTechnicalTest($previousStatus);
                             $locale = app()->getLocale();
 
                             $nextStep = trim((string) ($data['next_step'] ?? ''));
@@ -643,7 +650,7 @@ class JobApplicationsTable
                             ApplicationStatus::Responded,
                             ApplicationStatus::Interview,
                             ApplicationStatus::TechnicalTest,
-                            ApplicationStatus::FollowUpSent,
+                            ApplicationStatus::WaitingFeedback,
                         ], true))
                         ->modalSubmitAction(
                             fn (Action $action): Action => $action->color('primary'),
@@ -661,7 +668,6 @@ class JobApplicationsTable
                             );
 
                             $record->forceFill([
-                                'status' => ApplicationStatus::FollowUpSent->value,
                                 'next_step' => $nextStep,
                                 'next_action_at' => $nextActionAt,
                             ])->save();
@@ -676,7 +682,7 @@ class JobApplicationsTable
                                 ),
                                 $message,
                                 $previousStatus,
-                                ApplicationStatus::FollowUpSent,
+                                null,
                                 $nextActionAt,
                                 $contactId,
                                 false,
@@ -714,17 +720,18 @@ class JobApplicationsTable
                                 ])
                                 ->autosize(),
                         ])
-                        ->visible(fn ($record): bool => in_array($record->status, [
-                            ApplicationStatus::Pending,
-                            ApplicationStatus::Sent,
-                            ApplicationStatus::Responded,
-                            ApplicationStatus::Interview,
-                            ApplicationStatus::TechnicalTest,
-                            ApplicationStatus::FollowUpSent,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)->canTransition(
+                            $record->status,
+                            ApplicationStatus::Paused,
+                        )
+                        )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
                             $previousStatus = $record->status;
+                            app(ApplicationTransitionService::class)->ensureCanTransition(
+                                $previousStatus,
+                                ApplicationStatus::Paused,
+                            );
                             $locale = app()->getLocale();
 
                             $nextStep = trim((string) ($data['next_step'] ?? ''));
@@ -770,17 +777,17 @@ class JobApplicationsTable
                                 ])
                                 ->autosize(),
                         ])
-                        ->visible(fn ($record): bool => in_array($record->status, [
-                            ApplicationStatus::Pending,
-                            ApplicationStatus::Sent,
-                            ApplicationStatus::Responded,
-                            ApplicationStatus::Interview,
-                            ApplicationStatus::TechnicalTest,
-                            ApplicationStatus::FollowUpSent,
-                            ApplicationStatus::Paused,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)->canTransition(
+                            $record->status,
+                            ApplicationStatus::Rejected,
+                        )
+                        )
                         ->action(function ($record, array $data): void {
                             $previousStatus = $record->status;
+                            app(ApplicationTransitionService::class)->ensureCanTransition(
+                                $previousStatus,
+                                ApplicationStatus::Rejected,
+                            );
                             $locale = app()->getLocale();
                             $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
@@ -819,14 +826,17 @@ class JobApplicationsTable
                                 ])
                                 ->autosize(),
                         ])
-                        ->visible(fn ($record): bool => in_array($record->status, [
-                            ApplicationStatus::Responded,
-                            ApplicationStatus::Interview,
-                            ApplicationStatus::TechnicalTest,
-                            ApplicationStatus::FollowUpSent,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)->canTransition(
+                            $record->status,
+                            ApplicationStatus::Hired,
+                        )
+                        )
                         ->action(function ($record, array $data): void {
                             $previousStatus = $record->status;
+                            app(ApplicationTransitionService::class)->ensureCanTransition(
+                                $previousStatus,
+                                ApplicationStatus::Hired,
+                            );
                             $locale = app()->getLocale();
                             $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
@@ -858,14 +868,9 @@ class JobApplicationsTable
                         ->schema([
                             Select::make('status_to')
                                 ->label(__('job-applications.quick_actions.fields.status_to'))
-                                ->options([
-                                    ApplicationStatus::Pending->value => ApplicationStatus::Pending->label(),
-                                    ApplicationStatus::Sent->value => ApplicationStatus::Sent->label(),
-                                    ApplicationStatus::Responded->value => ApplicationStatus::Responded->label(),
-                                    ApplicationStatus::Interview->value => ApplicationStatus::Interview->label(),
-                                    ApplicationStatus::TechnicalTest->value => ApplicationStatus::TechnicalTest->label(),
-                                    ApplicationStatus::FollowUpSent->value => ApplicationStatus::FollowUpSent->label(),
-                                ])
+                                ->options(fn (JobApplication $record): array => app(ApplicationTransitionService::class)
+                                    ->reopenOptions($record->status)
+                                )
                                 ->default(ApplicationStatus::Sent->value)
                                 ->required(),
 
@@ -895,16 +900,19 @@ class JobApplicationsTable
                                 ])
                                 ->autosize(),
                         ])
-                        ->visible(fn ($record): bool => in_array($record->status, [
-                            ApplicationStatus::Paused,
-                            ApplicationStatus::Rejected,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)
+                            ->canReopen($record->status)
+                        )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
                             $previousStatus = $record->status;
                             $locale = app()->getLocale();
 
                             $statusTo = $data['status_to'];
+                            $destination = ApplicationStatus::from($statusTo);
+
+                            app(ApplicationTransitionService::class)
+                                ->ensureCanReopenTo($previousStatus, $destination);
                             $nextStep = trim((string) ($data['next_step'] ?? ''));
                             $notes = trim((string) ($data['notes_to_append'] ?? ''));
                             $nextActionAt = $data['next_action_at'] ?? null;

@@ -72,6 +72,18 @@ class JobApplication extends Model
     {
         static::saving(function (JobApplication $jobApplication): void {
             if (
+                $jobApplication->status === ApplicationStatus::FollowUpSent
+                && (
+                    ! $jobApplication->exists
+                    || $jobApplication->isDirty('status')
+                )
+            ) {
+                throw ValidationException::withMessages([
+                    'status' => __('job-applications.validation.legacy_status_not_allowed'),
+                ]);
+            }
+
+            if (
                 filled($jobApplication->offer_snapshot)
                 && $jobApplication->offer_snapshot_at === null
             ) {
