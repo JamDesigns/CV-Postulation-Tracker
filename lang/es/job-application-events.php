@@ -48,6 +48,7 @@ return [
 
     'validation' => [
         'occurred_at_min_date' => 'La fecha del evento no puede ser anterior a la fecha de creación de la postulación.',
+        'legacy_status_not_allowed' => 'No se permite asignar un estado de destino obsoleto a un evento.',
     ],
 
     'empty' => 'Todavía no hay eventos registrados.',

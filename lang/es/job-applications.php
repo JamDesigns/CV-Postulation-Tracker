@@ -67,6 +67,8 @@ return [
         'salary_max_gte_min' => 'El salario máximo debe ser igual o superior al salario mínimo.',
         'salary_expectation_max_requires_min' => 'No puedes indicar una expectativa salarial máxima sin indicar una mínima.',
         'salary_expectation_max_gte_min' => 'La expectativa salarial máxima debe ser igual o superior a la mínima.',
+        'invalid_status_transition' => 'No se permite cambiar el estado de «:from» a «:to».',
+        'legacy_status_not_allowed' => 'No se permite asignar un estado obsoleto a una postulación.',
     ],
 
     'actions' => [

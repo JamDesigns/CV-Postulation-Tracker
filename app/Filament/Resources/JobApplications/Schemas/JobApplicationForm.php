@@ -13,6 +13,7 @@ use App\Filament\Resources\Companies\Schemas\CompanyForm;
 use App\Models\CvVersion;
 use App\Models\JobApplication;
 use App\Models\TechnicalDossierVersion;
+use App\Services\ApplicationTransitionService;
 use App\Services\ExchangeRateService;
 use App\Support\CurrencyFormatter;
 use Filament\Actions\Action;
@@ -72,7 +73,26 @@ class JobApplicationForm
 
                                 Select::make('status')
                                     ->label(__('job-applications.fields.status'))
-                                    ->options(ApplicationStatus::options())
+                                    ->options(function (?JobApplication $record): array {
+                                        if ($record === null) {
+                                            return ApplicationStatus::activeOptions();
+                                        }
+
+                                        $currentStatus = $record->status;
+
+                                        $options = [
+                                            $currentStatus->value => $currentStatus->label(),
+                                        ];
+
+                                        $transitionService = app(ApplicationTransitionService::class);
+
+                                        if ($transitionService->canReopen($currentStatus)) {
+                                            return $options;
+                                        }
+
+                                        return $options + $transitionService
+                                            ->transitionOptions($currentStatus);
+                                    })
                                     ->default(ApplicationStatus::Pending->value)
                                     ->required()
                                     ->live(),
@@ -468,7 +488,7 @@ class JobApplicationForm
                                             ApplicationStatus::Responded,
                                             ApplicationStatus::Interview,
                                             ApplicationStatus::TechnicalTest,
-                                            ApplicationStatus::FollowUpSent,
+                                            ApplicationStatus::WaitingFeedback,
                                             ApplicationStatus::Hired,
                                         ],
                                         true,

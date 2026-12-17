@@ -544,3 +544,165 @@ test('it casts the interview completed event type to its enum', function () {
         ->and($event->getRawOriginal('type'))
         ->toBe(JobApplicationEventType::InterviewCompleted->value);
 });
+
+test('it rejects creating an event with a legacy destination status', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Legacy Event Destination Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    expect(fn () => $application->events()->create([
+        'type' => JobApplicationEventType::FollowUpSent,
+        'occurred_at' => now(),
+        'title' => 'Invalid legacy destination',
+        'status_to' => ApplicationStatus::FollowUpSent,
+    ]))->toThrow(ValidationException::class);
+
+    expect($application->events()->count('*'))
+        ->toBe(0)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects changing an event destination to a legacy status', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Legacy Event Transition Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => now(),
+        'title' => 'Response received',
+        'status_to' => ApplicationStatus::Responded,
+    ]);
+
+    $originalEventAttributes = $event->refresh()->getAttributes();
+    $originalApplicationAttributes = $application->refresh()->getAttributes();
+
+    expect(fn () => $event->forceFill([
+        'status_to' => ApplicationStatus::FollowUpSent,
+    ])->save())->toThrow(ValidationException::class);
+
+    expect($event->refresh()->getAttributes())
+        ->toBe($originalEventAttributes)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalApplicationAttributes);
+});
+
+test('it allows editing a historical event without changing its legacy destination', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Legacy Event Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $event = $application->events()->make([
+        'type' => JobApplicationEventType::FollowUpSent,
+        'occurred_at' => now(),
+        'title' => 'Historical follow-up',
+        'status_from' => ApplicationStatus::Sent,
+        'status_to' => ApplicationStatus::FollowUpSent,
+    ]);
+
+    $event->saveQuietly();
+
+    $originalApplicationAttributes = $application->refresh()->getAttributes();
+
+    $event->forceFill([
+        'body' => 'Updated historical communication details.',
+    ])->save();
+
+    $event->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::FollowUpSent)
+        ->and($event->body)
+        ->toBe('Updated historical communication details.')
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalApplicationAttributes);
+});
+
+test('it allows an event to reference a legacy source status', function () {
+    $application = createLegacyApplication([
+        'company_id' => companyId('Legacy Event Source Company'),
+        'job_title' => 'Full Stack Developer',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => now(),
+        'title' => 'Response received',
+        'status_from' => ApplicationStatus::FollowUpSent,
+        'status_to' => ApplicationStatus::Responded,
+    ]);
+
+    $event->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::FollowUpSent)
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->refresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it allows a follow-up event without changing the application status', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Follow Up Event Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::FollowUpSent,
+        'occurred_at' => now(),
+        'title' => 'Follow-up sent',
+        'communication_channel' => CommunicationChannel::Email,
+    ]);
+
+    $event->refresh();
+
+    expect($event->type)
+        ->toBe(JobApplicationEventType::FollowUpSent)
+        ->and($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($application->refresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it returns a translated validation error for a legacy event destination', function (
+    string $locale,
+) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $application = JobApplication::query()->create([
+            'company_id' => companyId('Legacy Event Validation Company'),
+            'job_title' => 'Full Stack Developer',
+            'status' => ApplicationStatus::Sent,
+        ]);
+
+        expect(fn () => $application->events()->create([
+            'type' => JobApplicationEventType::FollowUpSent,
+            'occurred_at' => now(),
+            'title' => 'Invalid legacy destination',
+            'status_to' => ApplicationStatus::FollowUpSent,
+        ]))->toThrow(
+            ValidationException::class,
+            __('job-application-events.validation.legacy_status_not_allowed'),
+        );
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with(require __DIR__.'/../../../config/locales.php');

@@ -67,6 +67,8 @@ return [
         'salary_max_gte_min' => 'The maximum salary must be greater than or equal to the minimum salary.',
         'salary_expectation_max_requires_min' => 'You cannot enter a maximum salary expectation without a minimum salary expectation.',
         'salary_expectation_max_gte_min' => 'The maximum salary expectation must be greater than or equal to the minimum salary expectation.',
+        'invalid_status_transition' => 'Changing the status from ":from" to ":to" is not allowed.',
+        'legacy_status_not_allowed' => 'A legacy status cannot be assigned to an application.',
     ],
 
     'actions' => [

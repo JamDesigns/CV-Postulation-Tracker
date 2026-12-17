@@ -67,6 +67,8 @@ return [
         'salary_max_gte_min' => 'Le salaire maximum doit être supérieur ou égal au salaire minimum.',
         'salary_expectation_max_requires_min' => 'Vous ne pouvez pas indiquer une prétention salariale maximale sans indiquer une prétention salariale minimale.',
         'salary_expectation_max_gte_min' => 'La prétention salariale maximale doit être supérieure ou égale à la prétention salariale minimale.',
+        'invalid_status_transition' => 'Le changement de statut de « :from » à « :to » n’est pas autorisé.',
+        'legacy_status_not_allowed' => 'Il est interdit d’attribuer un statut obsolète à une candidature.',
     ],
 
     'actions' => [
@@ -108,6 +110,7 @@ return [
             'review_paused_application' => 'Examiner la candidature en pause',
             'reopened_application' => 'Reprendre le suivi de la candidature',
             'wait_for_inquiry_response' => 'Attendre une réponse à la demande',
+            'invalid_status_transition' => 'Le changement de statut de « :from » à « :to » n’est pas autorisé.',
         ],
     ],
 

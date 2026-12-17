@@ -8,6 +8,7 @@ use App\Enums\InterviewResult;
 use App\Enums\JobApplicationEventType;
 use App\Filament\Resources\JobApplications\Pages\ViewJobApplication;
 use App\Models\Contact;
+use App\Models\JobApplicationEvent;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\CreateAction;
@@ -221,7 +222,12 @@ class EventsRelationManager extends RelationManager
 
                 Select::make('status_to')
                     ->label(__('job-application-events.fields.status_to'))
-                    ->options(ApplicationStatus::options())
+                    ->options(fn (?JobApplicationEvent $record): array => $record?->status_to === ApplicationStatus::FollowUpSent
+                            ? ApplicationStatus::options()
+                            : ApplicationStatus::activeOptions()
+                    )
+                    ->disabled(fn (?JobApplicationEvent $record): bool => $record?->status_to === ApplicationStatus::FollowUpSent
+                    )
                     ->nullable(),
 
                 Textarea::make('body')

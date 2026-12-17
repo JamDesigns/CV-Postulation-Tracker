@@ -41,6 +41,18 @@ class JobApplicationEvent extends Model
     protected static function booted(): void
     {
         static::saving(function (JobApplicationEvent $event): void {
+            if (
+                $event->status_to === ApplicationStatus::FollowUpSent
+                && (
+                    ! $event->exists
+                    || $event->isDirty('status_to')
+                )
+            ) {
+                throw ValidationException::withMessages([
+                    'status_to' => __('job-application-events.validation.legacy_status_not_allowed'),
+                ]);
+            }
+
             $jobApplication = $event->jobApplication;
 
             if (
