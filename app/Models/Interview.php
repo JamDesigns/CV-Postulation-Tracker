@@ -7,8 +7,11 @@ use App\Enums\InterviewModality;
 use App\Enums\InterviewResult;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Validation\ValidationException;
 
 class Interview extends Model
 {
@@ -37,6 +40,18 @@ class Interview extends Model
 
     protected static function booted(): void
     {
+        static::updating(function (Interview $interview): void {
+            if (! $interview->isDirty('job_application_id')) {
+                return;
+            }
+
+            if ($interview->events()->exists()) {
+                throw ValidationException::withMessages([
+                    'job_application_id' => __('interviews.validation.application_change_with_events_not_allowed'),
+                ]);
+            }
+        });
+
         static::created(function (Interview $interview): void {
             $jobApplication = $interview->jobApplication;
 
@@ -44,12 +59,26 @@ class Interview extends Model
                 return;
             }
 
+            $timeline = app(ApplicationTimelineService::class);
+
+            $hasNewerActivity = $interview->interview_at !== null
+                && $timeline->hasNewerActivity(
+                    $jobApplication,
+                    $interview->interview_at,
+                    $interview,
+                );
+
             $jobApplication->events()->create([
+                'interview_id' => $interview->getKey(),
                 'type' => JobApplicationEventType::InterviewScheduled,
                 'occurred_at' => $interview->created_at,
                 'title' => __('job-application-events.types.interview_scheduled'),
                 'body' => $interview->interview_at?->format('d/m/Y H:i'),
             ]);
+
+            if ($interview->interview_at === null) {
+                return;
+            }
 
             if (in_array($jobApplication->status, [
                 ApplicationStatus::Rejected,
@@ -67,26 +96,7 @@ class Interview extends Model
                 return;
             }
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('occurred_at', '>', $interview->interview_at)
-                ->exists();
-
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('id', '!=', $interview->getKey())
-                ->where('interview_at', '>', $interview->interview_at)
-                ->exists();
-
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where(function ($query) use ($interview): void {
-                    $query->where('received_at', '>', $interview->interview_at)
-                        ->orWhere(function ($query) use ($interview): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $interview->interview_at);
-                        });
-                })
-                ->exists();
-
-            if ($hasNewerEvent || $hasNewerInterview || $hasNewerAssessment) {
+            if ($hasNewerActivity) {
                 return;
             }
 
@@ -100,7 +110,7 @@ class Interview extends Model
                 'status' => $status,
                 'next_step' => $status->nextStep(),
                 'next_action_at' => $status === ApplicationStatus::Interview
-                    ? $interview->interview_at?->toDateString()
+                    ? $interview->interview_at->toDateString()
                     : null,
             ])->save();
         });
@@ -118,7 +128,10 @@ class Interview extends Model
 
             $jobApplication = $interview->jobApplication;
 
-            if ($jobApplication === null) {
+            if (
+                $jobApplication === null
+                || $interview->interview_at === null
+            ) {
                 return;
             }
 
@@ -130,26 +143,13 @@ class Interview extends Model
                 return;
             }
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('occurred_at', '>', $interview->interview_at)
-                ->exists();
+            $timeline = app(ApplicationTimelineService::class);
 
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('id', '!=', $interview->getKey())
-                ->where('interview_at', '>', $interview->interview_at)
-                ->exists();
-
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where(function ($query) use ($interview): void {
-                    $query->where('received_at', '>', $interview->interview_at)
-                        ->orWhere(function ($query) use ($interview): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $interview->interview_at);
-                        });
-                })
-                ->exists();
-
-            if ($hasNewerEvent || $hasNewerInterview || $hasNewerAssessment) {
+            if ($timeline->hasNewerActivity(
+                $jobApplication,
+                $interview->interview_at,
+                $interview,
+            )) {
                 return;
             }
 
@@ -163,11 +163,15 @@ class Interview extends Model
                 'next_action_at' => null,
             ])->save();
         });
-
     }
 
     public function jobApplication(): BelongsTo
     {
         return $this->belongsTo(JobApplication::class);
+    }
+
+    public function events(): HasMany
+    {
+        return $this->hasMany(JobApplicationEvent::class);
     }
 }

@@ -5,6 +5,9 @@ use App\Enums\CommunicationChannel;
 use App\Enums\InterviewResult;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Models\Contact;
 use App\Models\CvVersion;
 use App\Models\JobApplication;
@@ -701,6 +704,508 @@ test('it returns a translated validation error for a legacy event destination', 
         ]))->toThrow(
             ValidationException::class,
             __('job-application-events.validation.legacy_status_not_allowed'),
+        );
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with(require __DIR__.'/../../../config/locales.php');
+
+test('it does not synchronize the application when a newer assessment reception exists', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Event Before Assessment Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-20 10:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Historical response',
+        'status_to' => ApplicationStatus::Responded,
+        'next_action_at' => '2026-08-18',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::TechnicalTest->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it protects the application from events preceding assessment completion', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Event Before Assessment Completion Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-10 10:00:00',
+        'finished_at' => '2026-08-20 17:00:00',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Historical assessment note',
+        'status_to' => ApplicationStatus::TechnicalTest,
+        'next_action_at' => '2026-08-18',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it derives the historical previous status from assessment completion', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Assessment Completion Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-05 10:00:00',
+        'finished_at' => '2026-08-10 17:00:00',
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::Hired,
+        'occurred_at' => '2026-08-20 10:00:00',
+        'title' => 'Application hired',
+        'status_to' => ApplicationStatus::Hired,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Historical note after assessment completion',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Hired)
+        ->and($application->next_step)
+        ->toBeNull()
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it synchronizes an event when only cancelled activities have newer dates', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Event With Cancelled Activities Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->interviews()->create([
+        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Cancelled,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Cancelled,
+        'received_at' => '2026-08-21 10:00:00',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::Paused,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Application paused',
+        'status_to' => ApplicationStatus::Paused,
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Paused)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::Paused->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it uses the current application status for a non historical event', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Current Event Status Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Pending,
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ApplicationSent,
+        'occurred_at' => '2026-08-05 10:00:00',
+        'title' => 'Application sent',
+        'status_to' => ApplicationStatus::Sent,
+    ]);
+
+    $application->forceFill([
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review recruiter response',
+        'next_action_at' => '2026-08-25',
+    ])->save();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-20 10:00:00',
+        'title' => 'Current application note',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->next_step)
+        ->toBe('Review recruiter response')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it preserves the next action when a historical event has no destination status', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Event Next Action Company'),
+        'job_title' => 'Full Stack Developer',
+        'status' => ApplicationStatus::Pending,
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ApplicationSent,
+        'occurred_at' => '2026-08-05 10:00:00',
+        'title' => 'Application sent',
+        'status_to' => ApplicationStatus::Sent,
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => '2026-08-20 10:00:00',
+        'title' => 'Recruiter response',
+        'status_to' => ApplicationStatus::Responded,
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::FollowUpSent,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Historical follow up',
+        'next_action_at' => '2026-08-18',
+    ]);
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::Responded->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it links the automatically generated event to its interview', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Linked Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe(JobApplicationEventType::InterviewScheduled)
+        ->and($event->interview_id)
+        ->toBe($interview->getKey())
+        ->and($event->interview->is($interview))
+        ->toBeTrue()
+        ->and($interview->events()->sole()->is($event))
+        ->toBeTrue()
+        ->and($event->job_application_id)
+        ->toBe($application->getKey());
+});
+
+test('it allows events without an associated interview', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Unlinked Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Independent event',
+    ]);
+
+    expect($event->fresh()->interview_id)
+        ->toBeNull()
+        ->and($event->interview)
+        ->toBeNull();
+});
+
+test('it allows linking an event to an interview from the same application', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Valid Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Interview preparation note',
+    ]);
+
+    expect($event->fresh()->interview_id)
+        ->toBe($interview->getKey())
+        ->and($interview->events()->count('*'))
+        ->toBe(2);
+});
+
+test('it rejects linking an event to an interview from another application', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Invalid Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Other Interview Event Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $otherApplication->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    expect(fn () => $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Invalid interview association',
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.interview_not_attached_to_application'),
+    );
+
+    expect($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it rejects linking an event to a nonexistent interview', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Missing Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    expect(fn () => $application->events()->create([
+        'interview_id' => 999999,
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Nonexistent interview association',
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.interview_not_attached_to_application'),
+    );
+
+    expect($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it revalidates the interview association when editing an event', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Editable Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Other Editable Interview Event Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $otherInterview = $otherApplication->interviews()->create([
+        'interview_at' => '2026-08-07 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $interview->events()->sole();
+
+    expect(fn () => $event->update([
+        'interview_id' => $otherInterview->getKey(),
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.interview_not_attached_to_application'),
+    );
+
+    expect($event->fresh()->interview_id)
+        ->toBe($interview->getKey());
+});
+
+test('it revalidates the interview association when changing the event application', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Original Interview Event Application Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Destination Interview Event Application Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $interview->events()->sole();
+
+    expect(fn () => $event->update([
+        'job_application_id' => $otherApplication->getKey(),
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.interview_not_attached_to_application'),
+    );
+
+    expect($event->fresh()->job_application_id)
+        ->toBe($application->getKey())
+        ->and($event->fresh()->interview_id)
+        ->toBe($interview->getKey());
+});
+
+test('it preserves associated events when an interview is deleted', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Deleted Interview Event Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-08-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $interview->events()->sole();
+
+    $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Interview preparation note',
+    ]);
+
+    $originalAttributes = $event->getAttributes();
+
+    $interview->delete();
+
+    $event->refresh();
+
+    $originalAttributes['interview_id'] = null;
+
+    expect($event->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($event->interview)
+        ->toBeNull()
+        ->and($application->interviews()->count('*'))
+        ->toBe(0)
+        ->and($application->events()->count('*'))
+        ->toBe(2)
+        ->and($application->events()->whereNull('interview_id')->count('*'))
+        ->toBe(2);
+});
+
+test('it provides a translated validation message for invalid interview associations', function (string $locale) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $key = 'job-application-events.validation.interview_not_attached_to_application';
+
+        expect(app('translator')->hasForLocale($key, $locale))
+            ->toBeTrue();
+
+        $application = JobApplication::query()->create([
+            'company_id' => companyId('Translated Interview Event Company'),
+            'job_title' => 'Backend Developer',
+            'status' => ApplicationStatus::Responded,
+        ]);
+
+        expect(fn () => $application->events()->create([
+            'interview_id' => 999999,
+            'type' => JobApplicationEventType::ManualNote,
+            'occurred_at' => now(),
+            'title' => 'Invalid interview association',
+        ]))->toThrow(
+            ValidationException::class,
+            __($key),
         );
     } finally {
         app()->setLocale($originalLocale);

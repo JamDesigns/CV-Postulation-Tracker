@@ -4,9 +4,8 @@ namespace App\Models;
 
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
-use App\Enums\InterviewResult;
 use App\Enums\JobApplicationEventType;
-use App\Enums\TechnicalAssessmentStatus;
+use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Validation\ValidationException;
@@ -15,6 +14,7 @@ class JobApplicationEvent extends Model
 {
     protected $fillable = [
         'job_application_id',
+        'interview_id',
         'contact_id',
         'type',
         'occurred_at',
@@ -68,6 +68,26 @@ class JobApplicationEvent extends Model
                 ]);
             }
 
+            if (
+                $event->interview_id !== null
+                && (
+                    ! $event->exists
+                    || $event->isDirty('interview_id')
+                    || $event->isDirty('job_application_id')
+                )
+            ) {
+                $interviewBelongsToApplication = Interview::query()
+                    ->where('id', $event->interview_id)
+                    ->where('job_application_id', $event->job_application_id)
+                    ->exists();
+
+                if (! $interviewBelongsToApplication) {
+                    throw ValidationException::withMessages([
+                        'interview_id' => __('job-application-events.validation.interview_not_attached_to_application'),
+                    ]);
+                }
+            }
+
             if (blank($event->contact_id)) {
                 return;
             }
@@ -101,155 +121,40 @@ class JobApplicationEvent extends Model
         static::creating(function (JobApplicationEvent $event): void {
             $jobApplication = $event->jobApplication;
 
-            if ($jobApplication === null) {
+            if (
+                $jobApplication === null
+                || $event->occurred_at === null
+            ) {
                 return;
             }
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('occurred_at', '>', $event->occurred_at)
-                ->exists();
+            $timeline = app(ApplicationTimelineService::class);
 
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('interview_at', '>', $event->occurred_at)
-                ->exists();
-
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where(function ($query) use ($event): void {
-                    $query->where('received_at', '>', $event->occurred_at)
-                        ->orWhere(function ($query) use ($event): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $event->occurred_at);
-                        })
-                        ->orWhere(function ($query) use ($event): void {
-                            $query->where('status', TechnicalAssessmentStatus::Finished->value)
-                                ->whereNotNull('finished_at')
-                                ->where('finished_at', '>', $event->occurred_at);
-                        });
-                })
-                ->exists();
-
-            if ($event->status_from === null) {
-                $previousEvent = $jobApplication->events()
-                    ->where('occurred_at', '<', $event->occurred_at)
-                    ->whereNotNull('status_to')
-                    ->latest('occurred_at')
-                    ->first();
-
-                $previousInterview = $jobApplication->interviews()
-                    ->where('interview_at', '<', $event->occurred_at)
-                    ->where('result', '<>', InterviewResult::Cancelled->value)
-                    ->latest('interview_at')
-                    ->first();
-
-                $previousAssessment = $jobApplication->technicalAssessments()
-                    ->where('status', '<>', TechnicalAssessmentStatus::Cancelled->value)
-                    ->where(function ($query) use ($event): void {
-                        $query->where('received_at', '<', $event->occurred_at)
-                            ->orWhere(function ($query) use ($event): void {
-                                $query->whereNull('received_at')
-                                    ->where('created_at', '<', $event->occurred_at);
-                            });
-                    })
-                    ->get()
-                    ->flatMap(function (TechnicalAssessment $assessment): array {
-                        $startedAt = $assessment->received_at ?? $assessment->created_at;
-
-                        $transitions = [
-                            [
-                                'date' => $startedAt,
-                                'status' => ApplicationStatus::TechnicalTest,
-                            ],
-                        ];
-
-                        if (
-                            $assessment->status === TechnicalAssessmentStatus::Finished
-                            && $assessment->finished_at !== null
-                        ) {
-                            $transitions[] = [
-                                'date' => $assessment->finished_at,
-                                'status' => ApplicationStatus::WaitingFeedback,
-                            ];
-                        }
-
-                        return $transitions;
-                    })
-                    ->filter(
-                        fn (array $transition): bool => $transition['date']->lt($event->occurred_at)
-                    )
-                    ->sortByDesc('date')
-                    ->first();
-
-                $transitions = collect();
-
-                if ($previousEvent !== null) {
-                    $transitions->push([
-                        'date' => $previousEvent->occurred_at,
-                        'status' => $previousEvent->status_to,
-                    ]);
-                }
-
-                if ($previousInterview !== null) {
-                    $transitions->push([
-                        'date' => $previousInterview->interview_at,
-                        'status' => match ($previousInterview->result) {
-                            InterviewResult::Rejected => ApplicationStatus::Rejected,
-                            InterviewResult::WaitingFeedback => ApplicationStatus::WaitingFeedback,
-                            default => ApplicationStatus::Interview,
-                        },
-                    ]);
-                }
-
-                if ($previousAssessment !== null) {
-                    $transitions->push($previousAssessment);
-                }
-
-                $event->status_from = $transitions
-                    ->sortByDesc('date')
-                    ->first()['status'] ?? null;
-            }
-
-            if (
-                ! $hasNewerEvent
-                && ! $hasNewerInterview
-                && ! $hasNewerAssessment
-                && $event->status_from === null
-            ) {
-                $event->status_from = $jobApplication->status;
-            }
+            $event->status_from = $timeline->resolveStatusFrom(
+                $jobApplication,
+                $event->occurred_at,
+                $event->status_from,
+                $event,
+            );
         });
 
         static::created(function (JobApplicationEvent $event): void {
             $jobApplication = $event->jobApplication;
 
-            if ($jobApplication === null) {
+            if (
+                $jobApplication === null
+                || $event->occurred_at === null
+            ) {
                 return;
             }
 
-            $hasNewerEvent = $jobApplication->events()
-                ->where('id', '!=', $event->getKey())
-                ->where('occurred_at', '>', $event->occurred_at)
-                ->exists();
+            $timeline = app(ApplicationTimelineService::class);
 
-            $hasNewerInterview = $jobApplication->interviews()
-                ->where('interview_at', '>', $event->occurred_at)
-                ->exists();
-
-            $hasNewerAssessment = $jobApplication->technicalAssessments()
-                ->where(function ($query) use ($event): void {
-                    $query->where('received_at', '>', $event->occurred_at)
-                        ->orWhere(function ($query) use ($event): void {
-                            $query->whereNull('received_at')
-                                ->where('created_at', '>', $event->occurred_at);
-                        })
-                        ->orWhere(function ($query) use ($event): void {
-                            $query->where('status', TechnicalAssessmentStatus::Finished->value)
-                                ->whereNotNull('finished_at')
-                                ->where('finished_at', '>', $event->occurred_at);
-                        });
-                })
-                ->exists();
-
-            if ($hasNewerEvent || $hasNewerInterview || $hasNewerAssessment) {
+            if ($timeline->hasNewerActivity(
+                $jobApplication,
+                $event->occurred_at,
+                $event,
+            )) {
                 return;
             }
 
@@ -290,5 +195,10 @@ class JobApplicationEvent extends Model
     public function contact(): BelongsTo
     {
         return $this->belongsTo(Contact::class);
+    }
+
+    public function interview(): BelongsTo
+    {
+        return $this->belongsTo(Interview::class);
     }
 }

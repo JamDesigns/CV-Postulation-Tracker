@@ -1,7 +1,12 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewResult;
+use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Filament\Resources\JobApplications\Pages\EditJobApplication;
 use App\Filament\Resources\JobApplications\RelationManagers\EventsRelationManager;
 use App\Models\JobApplication;
@@ -221,6 +226,376 @@ test('it preserves a historical legacy source status when editing event details'
         ->toBe(ApplicationStatus::FollowUpSent)
         ->and($event->status_to)
         ->toBe(ApplicationStatus::Responded)
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it resolves the previous status from assessment reception when changing the event date', function () {
+    $application = createEventRelationManagerApplication();
+
+    $assessment = $application->technicalAssessments()->make([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-12-15 11:00:00',
+        'finished_at' => '2026-12-15 15:00:00',
+    ]);
+
+    $assessment->saveQuietly();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'occurred_at' => '2026-12-15 13:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::TechnicalTest->value,
+        ])
+        ->fillForm([
+            'type' => JobApplicationEventType::ManualNote->value,
+            'title' => 'Historical assessment note',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it resolves the previous status from assessment completion when changing the event date', function () {
+    $application = createEventRelationManagerApplication();
+
+    $assessment = $application->technicalAssessments()->make([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-12-15 11:00:00',
+        'finished_at' => '2026-12-15 13:00:00',
+    ]);
+
+    $assessment->saveQuietly();
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::Hired,
+        'occurred_at' => '2026-12-15 17:00:00',
+        'title' => 'Application hired',
+        'status_to' => ApplicationStatus::Hired,
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application->refresh(),
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'occurred_at' => '2026-12-15 15:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::WaitingFeedback->value,
+        ])
+        ->fillForm([
+            'type' => JobApplicationEventType::ManualNote->value,
+            'title' => 'Historical completion note',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()
+        ->where('title', 'Historical completion note')
+        ->sole();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Hired);
+});
+
+test('it ignores cancelled activities when resolving the previous status in the form', function () {
+    $application = createEventRelationManagerApplication();
+
+    $interview = $application->interviews()->make([
+        'interview_at' => '2026-12-15 15:00:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Cancelled,
+    ]);
+
+    $interview->saveQuietly();
+
+    $assessment = $application->technicalAssessments()->make([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Cancelled,
+        'received_at' => '2026-12-15 16:00:00',
+    ]);
+
+    $assessment->saveQuietly();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'occurred_at' => '2026-12-15 12:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Responded->value,
+        ]);
+});
+
+test('it clears the previous status when no historical transition can be resolved', function () {
+    $application = createEventRelationManagerApplication();
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-12-15 15:00:00',
+        'title' => 'Newer activity without transition',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'occurred_at' => '2026-12-15 12:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => null,
+        ])
+        ->fillForm([
+            'type' => JobApplicationEventType::ManualNote->value,
+            'title' => 'Historical note without previous status',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()
+        ->where('title', 'Historical note without previous status')
+        ->sole();
+
+    expect($event->status_from)
+        ->toBeNull()
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it excludes the event being edited when resolving the previous status', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->make([
+        'type' => JobApplicationEventType::StatusChanged,
+        'occurred_at' => '2026-12-15 15:00:00',
+        'title' => 'Event being edited',
+        'status_from' => ApplicationStatus::Sent,
+        'status_to' => ApplicationStatus::Responded,
+    ]);
+
+    $event->saveQuietly();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('edit')->table($event))
+        ->fillForm([
+            'occurred_at' => '2026-12-15 12:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Responded->value,
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($event->occurred_at->format('Y-m-d H:i:s'))
+        ->toBe('2026-12-15 12:00:00')
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it clears the previous status when the event date is removed', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Responded->value,
+        ])
+        ->fillForm([
+            'occurred_at' => null,
+        ])
+        ->assertActionDataSet([
+            'status_from' => null,
+        ]);
+});
+
+test('it initializes the previous status from the current application when no newer activity exists', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Responded->value,
+        ])
+        ->fillForm([
+            'title' => 'Current application note',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($event->occurred_at->format('Y-m-d H:i:s'))
+        ->toBe('2026-12-15 10:00:00');
+});
+
+test('it initializes the previous status chronologically when newer activity exists', function () {
+    $application = createEventRelationManagerApplication();
+
+    $previousEvent = $application->events()->make([
+        'type' => JobApplicationEventType::StatusChanged,
+        'occurred_at' => '2026-12-15 09:00:00',
+        'title' => 'Previous application transition',
+        'status_to' => ApplicationStatus::Sent,
+    ]);
+
+    $previousEvent->saveQuietly();
+
+    $newerEvent = $application->events()->make([
+        'type' => JobApplicationEventType::StatusChanged,
+        'occurred_at' => '2026-12-15 11:00:00',
+        'title' => 'Newer application transition',
+        'status_to' => ApplicationStatus::WaitingFeedback,
+    ]);
+
+    $newerEvent->saveQuietly();
+
+    $application->forceFill([
+        'status' => ApplicationStatus::WaitingFeedback,
+        'next_step' => 'Preserved next step',
+        'next_action_at' => '2026-12-20',
+    ])->save();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Sent->value,
+        ])
+        ->fillForm([
+            'title' => 'Historical application note',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()
+        ->where('title', 'Historical application note')
+        ->sole();
+
+    $application->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->occurred_at->format('Y-m-d H:i:s'))
+        ->toBe('2026-12-15 10:00:00')
+        ->and($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_step)
+        ->toBe('Preserved next step')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-12-20');
+});
+
+test('it initializes the previous status as null when historical status cannot be resolved', function () {
+    $application = createEventRelationManagerApplication();
+
+    $newerEvent = $application->events()->make([
+        'type' => JobApplicationEventType::StatusChanged,
+        'occurred_at' => '2026-12-15 11:00:00',
+        'title' => 'Newer application transition',
+        'status_to' => ApplicationStatus::WaitingFeedback,
+    ]);
+
+    $newerEvent->saveQuietly();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->assertActionDataSet([
+            'status_from' => null,
+        ])
+        ->fillForm([
+            'title' => 'Historical note without previous status',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()
+        ->where('title', 'Historical note without previous status')
+        ->sole();
+
+    expect($event->status_from)
+        ->toBeNull()
+        ->and($application->fresh()->status)
+        ->toBe(ApplicationStatus::Responded);
+});
+
+test('it preserves the recorded previous status when editing an event without changing its date', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = createHistoricalRelationManagerEvent(
+        $application,
+        ApplicationStatus::Sent,
+        ApplicationStatus::Responded,
+    );
+
+    $originalOccurredAt = $event->occurred_at->format('Y-m-d H:i:s');
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('edit')->table($event))
+        ->assertActionDataSet([
+            'status_from' => ApplicationStatus::Sent->value,
+        ])
+        ->fillForm([
+            'body' => 'Updated event details without changing its date.',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event->refresh();
+
+    expect($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->occurred_at->format('Y-m-d H:i:s'))
+        ->toBe($originalOccurredAt)
+        ->and($event->body)
+        ->toBe('Updated event details without changing its date.')
         ->and($application->fresh()->status)
         ->toBe(ApplicationStatus::Responded);
 });

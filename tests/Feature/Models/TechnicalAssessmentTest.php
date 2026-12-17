@@ -1,6 +1,9 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewResult;
+use App\Enums\InterviewType;
+use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
@@ -356,4 +359,292 @@ test('it does not override the application when an assessment is finished after 
         ->toBe($nextStepBeforeUpdate)
         ->and($jobApplication->next_action_at?->toDateString())
         ->toBe($nextActionBeforeUpdate);
+});
+
+test('it protects the application when an assessment precedes another assessment completion', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Completion Protection Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-05 09:00:00',
+        'finished_at' => '2026-08-20 17:00:00',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-15 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it protects the application when updating an assessment preceding another assessment completion', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Updated Assessment Completion Protection Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $otherAssessment = $application->technicalAssessments()->make([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-05 09:00:00',
+        'finished_at' => '2026-08-20 17:00:00',
+    ]);
+
+    $otherAssessment->saveQuietly();
+
+    $assessment = $application->technicalAssessments()->make([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-10 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $assessment->saveQuietly();
+
+    $application->forceFill([
+        'status' => ApplicationStatus::TechnicalTest,
+        'next_step' => 'Preserved next step',
+        'next_action_at' => '2026-08-30',
+    ])->save();
+
+    $assessment->update([
+        'status' => TechnicalAssessmentStatus::Finished,
+        'finished_at' => '2026-08-15 17:00:00',
+    ]);
+
+    $application->refresh();
+
+    expect($assessment->fresh()->status)
+        ->toBe(TechnicalAssessmentStatus::Finished)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->next_step)
+        ->toBe('Preserved next step')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-30');
+});
+
+test('it uses the completion date when creating a finished assessment', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Effective Assessment Completion Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Intermediate activity',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-10 09:00:00',
+        'finished_at' => '2026-08-20 17:00:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it ignores newer cancelled activities when creating an assessment', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Cancelled Activities Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->interviews()->create([
+        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Cancelled,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Cancelled,
+        'received_at' => '2026-08-21 09:00:00',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-15 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::TechnicalTest->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it ignores newer cancelled activities when finishing an assessment', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Finished Assessment Cancelled Activities Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $assessment = $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-10 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->interviews()->create([
+        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Cancelled,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Cancelled,
+        'received_at' => '2026-08-21 09:00:00',
+    ]);
+
+    $assessment->update([
+        'status' => TechnicalAssessmentStatus::Finished,
+        'finished_at' => '2026-08-15 17:00:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it uses the creation date instead of the scheduled date when reception is missing', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Missing Reception Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Preserved next step',
+        'next_action_at' => '2026-08-18',
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-15 10:00:00',
+        'title' => 'Newer independent activity',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => null,
+        'scheduled_at' => '2026-08-20 10:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->next_step)
+        ->toBe('Preserved next step')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-18');
+});
+
+test('it uses the reception date when a finished assessment has no completion date', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Missing Completion Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Preserved next step',
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-08-20 10:00:00',
+        'title' => 'Newer independent activity',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Finished,
+        'received_at' => '2026-08-15 09:00:00',
+        'finished_at' => null,
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->next_step)
+        ->toBe('Preserved next step')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});
+
+test('it preserves the scheduled date as the next action without treating it as an effective activity date', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Scheduled Next Action Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-10 09:00:00',
+        'scheduled_at' => '2026-08-20 10:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::TechnicalTest->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-20');
 });

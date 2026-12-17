@@ -4,11 +4,11 @@ namespace App\Filament\Resources\JobApplications\RelationManagers;
 
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
-use App\Enums\InterviewResult;
 use App\Enums\JobApplicationEventType;
 use App\Filament\Resources\JobApplications\Pages\ViewJobApplication;
 use App\Models\Contact;
 use App\Models\JobApplicationEvent;
+use App\Services\ApplicationTimelineService;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\CreateAction;
@@ -83,74 +83,26 @@ class EventsRelationManager extends RelationManager
                     ])
                     ->seconds(false)
                     ->live()
-                    ->afterStateUpdated(function (Set $set, $state): void {
+                    ->afterStateUpdated(function (
+                        Set $set,
+                        $state,
+                        ?JobApplicationEvent $record,
+                    ): void {
                         if (blank($state)) {
                             $set('status_from', null);
 
                             return;
                         }
 
-                        $occurredAt = Carbon::parse($state);
+                        $timeline = app(ApplicationTimelineService::class);
 
-                        $hasNewerEvent = $this->getOwnerRecord()
-                            ->events()
-                            ->where('occurred_at', '>', $occurredAt)
-                            ->exists();
-
-                        $hasNewerInterview = $this->getOwnerRecord()
-                            ->interviews()
-                            ->where('interview_at', '>', $occurredAt)
-                            ->exists();
-
-                        if (! $hasNewerEvent && ! $hasNewerInterview) {
-                            $status = $this->getOwnerRecord()->status;
-
-                            $set(
-                                'status_from',
-                                $status instanceof ApplicationStatus
-                                    ? $status->value
-                                    : $status,
-                            );
-
-                            return;
-                        }
-
-                        $previousEvent = $this->getOwnerRecord()
-                            ->events()
-                            ->where('occurred_at', '<', $occurredAt)
-                            ->whereNotNull('status_to')
-                            ->latest('occurred_at')
-                            ->first();
-
-                        $previousInterview = $this->getOwnerRecord()
-                            ->interviews()
-                            ->where('interview_at', '<', $occurredAt)
-                            ->where('result', '<>', InterviewResult::Cancelled->value)
-                            ->latest('interview_at')
-                            ->first();
-
-                        if (
-                            $previousInterview !== null
-                            && (
-                                $previousEvent === null
-                                || $previousInterview->interview_at->gt($previousEvent->occurred_at)
-                            )
-                        ) {
-                            $status = match ($previousInterview->result) {
-                                InterviewResult::Rejected => ApplicationStatus::Rejected,
-                                InterviewResult::WaitingFeedback => ApplicationStatus::WaitingFeedback,
-                                default => ApplicationStatus::Interview,
-                            };
-                        } else {
-                            $status = $previousEvent?->status_to;
-                        }
-
-                        $set(
-                            'status_from',
-                            $status instanceof ApplicationStatus
-                                ? $status->value
-                                : $status,
+                        $status = $timeline->resolveStatusFrom(
+                            $this->getOwnerRecord(),
+                            Carbon::parse($state),
+                            excludedRecord: $record,
                         );
+
+                        $set('status_from', $status?->value);
                     }),
 
                 TextInput::make('title')
@@ -210,12 +162,19 @@ class EventsRelationManager extends RelationManager
                 Select::make('status_from')
                     ->label(__('job-application-events.fields.status_from'))
                     ->options(ApplicationStatus::options())
-                    ->default(function (): ?string {
-                        $status = $this->getOwnerRecord()->status;
+                    ->default(function (Get $get): ?string {
+                        $occurredAt = $get('occurred_at');
 
-                        return $status instanceof ApplicationStatus
-                            ? $status->value
-                            : $status;
+                        if (blank($occurredAt)) {
+                            return null;
+                        }
+
+                        $timeline = app(ApplicationTimelineService::class);
+
+                        return $timeline->resolveStatusFrom(
+                            $this->getOwnerRecord(),
+                            Carbon::parse($occurredAt),
+                        )?->value;
                     })
                     ->disabled()
                     ->dehydrated(),

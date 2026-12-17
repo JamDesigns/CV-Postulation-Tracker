@@ -42,5 +42,6 @@ return [
 
     'validation' => [
         'duplicate' => 'Un entretien existe déjà pour cette candidature avec la même date et le même type.',
+        'application_change_with_events_not_allowed' => 'La candidature ne peut pas être modifiée pour un entretien auquel des événements sont associés.',
     ],
 ];
