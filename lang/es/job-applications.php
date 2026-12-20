@@ -69,6 +69,8 @@ return [
         'salary_expectation_max_gte_min' => 'La expectativa salarial máxima debe ser igual o superior a la mínima.',
         'invalid_status_transition' => 'No se permite cambiar el estado de «:from» a «:to».',
         'legacy_status_not_allowed' => 'No se permite asignar un estado obsoleto a una postulación.',
+        'follow_up_not_allowed' => 'No se permite registrar un seguimiento cuando la postulación está en estado «:status».',
+        'stale_follow_up' => 'Los datos de seguimiento han cambiado desde que abriste el formulario. Cierra la ventana y vuelve a abrirla antes de continuar.',
     ],
 
     'actions' => [

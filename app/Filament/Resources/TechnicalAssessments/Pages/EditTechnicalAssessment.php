@@ -11,11 +11,14 @@ class EditTechnicalAssessment extends EditRecord
 {
     protected static string $resource = TechnicalAssessmentResource::class;
 
+    protected ?bool $hasDatabaseTransactions = true;
+
     protected function getHeaderActions(): array
     {
         return [
             ViewAction::make(),
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->databaseTransaction(),
         ];
     }
 }

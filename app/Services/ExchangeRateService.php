@@ -16,35 +16,60 @@ class ExchangeRateService
 
     public function replaceSnapshot(JobApplication $jobApplication): void
     {
-        $jobApplication->exchangeRates()->delete();
+        $jobApplication->getConnection()->transaction(
+            function () use ($jobApplication): void {
+                if (
+                    $jobApplication->salary_min === null
+                    || $jobApplication->currency === null
+                ) {
+                    $jobApplication->exchangeRates()->delete();
 
-        if ($jobApplication->salary_min === null || $jobApplication->currency === null) {
-            return;
-        }
+                    return;
+                }
 
-        $sourceCurrency = $jobApplication->currency instanceof Currency
-            ? $jobApplication->currency
-            : Currency::tryFrom((string) $jobApplication->currency);
+                $sourceCurrency = $jobApplication->currency instanceof Currency
+                    ? $jobApplication->currency
+                    : Currency::tryFrom((string) $jobApplication->currency);
 
-        if ($sourceCurrency === null) {
-            return;
-        }
+                if ($sourceCurrency === null) {
+                    throw new RuntimeException(
+                        'Invalid source currency for exchange rate snapshot.',
+                    );
+                }
 
-        $snapshot = $this->snapshot($sourceCurrency);
+                $snapshot = $this->snapshot($sourceCurrency);
 
-        if ($snapshot === null) {
-            return;
-        }
+                if ($snapshot === null) {
+                    $hasExistingRates = $jobApplication->exchangeRates()->exists();
 
-        $jobApplication->exchangeRates()->createMany(
-            collect($snapshot['rates'])
-                ->map(fn (float $rate, string $currency): array => [
-                    'currency' => $currency,
-                    'rate' => $rate,
-                    'rate_date' => $snapshot['date'],
-                ])
-                ->values()
-                ->all(),
+                    if (
+                        $hasExistingRates
+                        && $jobApplication->getOriginal('currency') !== $sourceCurrency
+                    ) {
+                        throw new RuntimeException(
+                            'Unable to replace exchange rates after a currency change.',
+                        );
+                    }
+
+                    return;
+                }
+
+                $jobApplication->exchangeRates()->delete();
+
+                foreach ($snapshot['rates'] as $currency => $rate) {
+                    $exchangeRate = $jobApplication->exchangeRates()->make([
+                        'currency' => $currency,
+                        'rate' => $rate,
+                        'rate_date' => $snapshot['date'],
+                    ]);
+
+                    if (! $exchangeRate->save()) {
+                        throw new RuntimeException(
+                            'Exchange rate snapshot persistence was cancelled.',
+                        );
+                    }
+                }
+            },
         );
     }
 

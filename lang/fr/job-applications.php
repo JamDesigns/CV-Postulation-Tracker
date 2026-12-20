@@ -69,6 +69,8 @@ return [
         'salary_expectation_max_gte_min' => 'La prétention salariale maximale doit être supérieure ou égale à la prétention salariale minimale.',
         'invalid_status_transition' => 'Le changement de statut de « :from » à « :to » n’est pas autorisé.',
         'legacy_status_not_allowed' => 'Il est interdit d’attribuer un statut obsolète à une candidature.',
+        'follow_up_not_allowed' => 'Il n’est pas possible d’enregistrer une relance lorsque la candidature est au statut « :status ».',
+        'stale_follow_up' => 'Les informations de suivi ont changé depuis l’ouverture du formulaire. Fermez-le et rouvrez-le avant de continuer.',
     ],
 
     'actions' => [

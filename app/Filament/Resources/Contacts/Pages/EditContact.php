@@ -11,11 +11,14 @@ class EditContact extends EditRecord
 {
     protected static string $resource = ContactResource::class;
 
+    protected ?bool $hasDatabaseTransactions = true;
+
     protected function getHeaderActions(): array
     {
         return [
             ViewAction::make(),
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->databaseTransaction(),
         ];
     }
 }

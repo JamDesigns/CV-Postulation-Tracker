@@ -1211,3 +1211,79 @@ test('it provides a translated validation message for invalid interview associat
         app()->setLocale($originalLocale);
     }
 })->with(require __DIR__.'/../../../config/locales.php');
+
+test('it rolls back event creation when application synchronization fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Event Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+        'next_step' => 'Send follow-up',
+        'next_action_at' => '2026-08-20',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    JobApplication::updating(function (JobApplication $record) use ($application): void {
+        if ($record->getKey() !== $application->getKey()) {
+            return;
+        }
+
+        throw new RuntimeException(
+            'Simulated application synchronization failure.',
+        );
+    });
+
+    expect(fn () => $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => now(),
+        'title' => 'Response received',
+        'status_to' => ApplicationStatus::Responded,
+        'next_action_at' => '2026-08-25',
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated application synchronization failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it rolls back event creation when application persistence is cancelled', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Cancelled Event Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+        'next_step' => 'Send follow-up',
+        'next_action_at' => '2026-08-20',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): ?bool {
+            if ($record->getKey() === $application->getKey()) {
+                return false;
+            }
+
+            return null;
+        },
+    );
+
+    expect(fn () => $application->events()->create([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => now(),
+        'title' => 'Response received',
+        'status_to' => ApplicationStatus::Responded,
+        'next_action_at' => '2026-08-25',
+    ]))->toThrow(
+        RuntimeException::class,
+        'Transactional model persistence was cancelled.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});

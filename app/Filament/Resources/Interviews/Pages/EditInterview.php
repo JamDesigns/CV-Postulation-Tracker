@@ -11,11 +11,14 @@ class EditInterview extends EditRecord
 {
     protected static string $resource = InterviewResource::class;
 
+    protected ?bool $hasDatabaseTransactions = true;
+
     protected function getHeaderActions(): array
     {
         return [
             ViewAction::make(),
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->databaseTransaction(),
         ];
     }
 

@@ -15,6 +15,7 @@ class AttachmentsRelationManager extends JobApplicationAttachmentsRelationManage
         return parent::table($table)
             ->headerActions([
                 CreateAction::make()
+                    ->databaseTransaction()
                     ->mutateDataUsing(function (array $data): array {
                         $data['job_application_id'] = $this->getOwnerRecord()->job_application_id;
 

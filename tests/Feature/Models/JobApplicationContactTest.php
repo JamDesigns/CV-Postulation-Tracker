@@ -20,6 +20,15 @@ function createContact(string $name): Contact
     ]);
 }
 
+function applicationContactSnapshot(JobApplication $application): array
+{
+    return JobApplicationContact::query()
+        ->where('job_application_id', $application->getKey())
+        ->orderBy('id', 'asc')
+        ->get()
+        ->toArray();
+}
+
 test('it allows the same contact to be attached to multiple applications', function () {
     $contact = createContact('Shared Contact');
 
@@ -259,4 +268,233 @@ test('deleting the current primary contact restores the previous primary', funct
                 ->exists(),
         )
         ->toBeFalse();
+});
+
+test('it restores the original primary when attaching a new primary fails', function () {
+    $application = createApplication('Primary Attachment Rollback Company');
+
+    $firstContact = createContact('Original Primary');
+    $secondContact = createContact('Failed New Primary');
+
+    $application->contacts()->attach($firstContact->id, [
+        'is_primary' => true,
+    ]);
+
+    $originalRelationships = applicationContactSnapshot($application);
+
+    JobApplicationContact::created(
+        function (JobApplicationContact $record) use (
+            $application,
+            $secondContact,
+        ): void {
+            if (
+                $record->job_application_id === $application->getKey()
+                && $record->contact_id === $secondContact->getKey()
+            ) {
+                throw new RuntimeException(
+                    'Simulated primary contact attachment failure.',
+                );
+            }
+        },
+    );
+
+    expect(fn () => $application->contacts()->attach(
+        $secondContact->id,
+        ['is_primary' => true],
+    ))->toThrow(
+        RuntimeException::class,
+        'Simulated primary contact attachment failure.',
+    );
+
+    expect(applicationContactSnapshot($application))
+        ->toBe($originalRelationships)
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $firstContact->id)
+                ->firstOrFail()
+                ->is_primary,
+        )
+        ->toBeTrue()
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $secondContact->id)
+                ->exists(),
+        )
+        ->toBeFalse();
+});
+
+test('it restores all relationships when primary contact promotion fails', function () {
+    $application = createApplication('Primary Promotion Rollback Company');
+
+    $firstContact = createContact('Original Primary');
+    $secondContact = createContact('Secondary Contact');
+
+    $application->contacts()->attach($firstContact->id, [
+        'is_primary' => true,
+    ]);
+
+    $application->contacts()->attach($secondContact->id, [
+        'is_primary' => false,
+    ]);
+
+    $secondPivot = JobApplicationContact::query()
+        ->where('job_application_id', $application->id)
+        ->where('contact_id', $secondContact->id)
+        ->firstOrFail();
+
+    $originalRelationships = applicationContactSnapshot($application);
+
+    JobApplicationContact::updated(
+        function (JobApplicationContact $record) use ($secondPivot): void {
+            if ($record->getKey() === $secondPivot->getKey()) {
+                throw new RuntimeException(
+                    'Simulated primary contact promotion failure.',
+                );
+            }
+        },
+    );
+
+    expect(fn () => $secondPivot->forceFill([
+        'is_primary' => true,
+    ])->save())->toThrow(
+        RuntimeException::class,
+        'Simulated primary contact promotion failure.',
+    );
+
+    expect(applicationContactSnapshot($application))
+        ->toBe($originalRelationships)
+        ->and($secondPivot->refresh()->is_primary)
+        ->toBeFalse()
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $firstContact->id)
+                ->firstOrFail()
+                ->is_primary,
+        )
+        ->toBeTrue();
+});
+
+test('it restores the original primary when contact promotion is cancelled', function () {
+    $application = createApplication('Primary Promotion Cancellation Company');
+
+    $firstContact = createContact('Original Primary');
+    $secondContact = createContact('Cancelled Primary');
+
+    $application->contacts()->attach($firstContact->id, [
+        'is_primary' => true,
+    ]);
+
+    $application->contacts()->attach($secondContact->id, [
+        'is_primary' => false,
+    ]);
+
+    $secondPivot = JobApplicationContact::query()
+        ->where('job_application_id', $application->id)
+        ->where('contact_id', $secondContact->id)
+        ->firstOrFail();
+
+    $originalRelationships = applicationContactSnapshot($application);
+
+    JobApplicationContact::updating(
+        function (JobApplicationContact $record) use ($secondPivot): ?bool {
+            if ($record->getKey() === $secondPivot->getKey()) {
+                return false;
+            }
+
+            return null;
+        },
+    );
+
+    expect(fn () => $secondPivot->forceFill([
+        'is_primary' => true,
+    ])->save())->toThrow(
+        RuntimeException::class,
+        'Transactional model persistence was cancelled.',
+    );
+
+    expect(applicationContactSnapshot($application))
+        ->toBe($originalRelationships)
+        ->and($secondPivot->refresh()->is_primary)
+        ->toBeFalse()
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $firstContact->id)
+                ->firstOrFail()
+                ->is_primary,
+        )
+        ->toBeTrue();
+});
+
+test('it restores all relationships when detaching the current primary fails', function () {
+    $application = createApplication('Primary Detachment Rollback Company');
+
+    $firstContact = createContact('Previous Primary');
+    $secondContact = createContact('Current Primary');
+
+    $application->contacts()->attach($firstContact->id, [
+        'is_primary' => true,
+    ]);
+
+    $application->contacts()->attach($secondContact->id, [
+        'is_primary' => true,
+    ]);
+
+    $originalRelationships = applicationContactSnapshot($application);
+
+    JobApplicationContact::deleted(
+        function (JobApplicationContact $record) use (
+            $application,
+            $firstContact,
+            $secondContact,
+        ): void {
+            if (
+                $record->job_application_id !== $application->getKey()
+                || $record->contact_id !== $secondContact->getKey()
+            ) {
+                return;
+            }
+
+            expect(
+                JobApplicationContact::query()
+                    ->where('job_application_id', $application->id)
+                    ->where('contact_id', $firstContact->id)
+                    ->firstOrFail()
+                    ->is_primary,
+            )->toBeTrue();
+
+            throw new RuntimeException(
+                'Simulated primary contact detachment failure.',
+            );
+        },
+    );
+
+    expect(fn () => $application->contacts()->detach(
+        $secondContact->id,
+    ))->toThrow(
+        RuntimeException::class,
+        'Simulated primary contact detachment failure.',
+    );
+
+    expect(applicationContactSnapshot($application))
+        ->toBe($originalRelationships)
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $firstContact->id)
+                ->firstOrFail()
+                ->is_primary,
+        )
+        ->toBeFalse()
+        ->and(
+            JobApplicationContact::query()
+                ->where('job_application_id', $application->id)
+                ->where('contact_id', $secondContact->id)
+                ->firstOrFail()
+                ->is_primary,
+        )
+        ->toBeTrue();
 });

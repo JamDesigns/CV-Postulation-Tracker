@@ -16,6 +16,10 @@ use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
+use RuntimeException;
 
 class TechnicalAssessmentsTable
 {
@@ -157,12 +161,24 @@ class TechnicalAssessmentsTable
                 ActionGroup::make([
                     ViewAction::make(),
                     EditAction::make(),
-                    DeleteAction::make(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->databaseTransaction()
+                        ->using(function (Collection|LazyCollection $records): void {
+                            foreach ($records as $record) {
+                                /** @var Model $record */
+                                if (! $record->delete()) {
+                                    throw new RuntimeException(
+                                        'Bulk technical assessment deletion was cancelled.',
+                                    );
+                                }
+                            }
+                        }),
                 ]),
             ]);
     }

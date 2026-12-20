@@ -26,9 +26,11 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\Toggle;
+use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Support\Icons\Heroicon;
@@ -38,6 +40,8 @@ use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 class JobApplicationsTable
 {
@@ -230,10 +234,14 @@ class JobApplicationsTable
                     EditAction::make(),
 
                     Action::make('registerCommunication')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.register_communication'))
                         ->icon(Heroicon::ArrowsRightLeft)
                         ->color('primary')
                         ->schema(fn (JobApplication $record): array => [
+                            Hidden::make('follow_up_snapshot')
+                                ->default(fn (): string => self::followUpSnapshot($record)),
+
                             Select::make('communication_direction')
                                 ->label(__('job-applications.quick_actions.fields.communication_direction'))
                                 ->options([
@@ -328,32 +336,47 @@ class JobApplicationsTable
                             fn (Action $action): Action => $action->color('primary'),
                         )
                         ->action(function (JobApplication $record, array $data): void {
-                            $type = JobApplicationEventType::from($data['communication_direction']);
-                            $channel = CommunicationChannel::from($data['communication_channel']);
-                            $contactId = $data['contact_id'] ?? null;
-                            $nextStep = trim((string) ($data['next_step'] ?? ''));
-                            $nextActionAt = $data['next_action_at'] ?? null;
+                            try {
+                                $record->refresh();
 
-                            $record->forceFill([
-                                'next_step' => $nextStep !== '' ? $nextStep : null,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
+                                if (($data['follow_up_snapshot'] ?? null) !== self::followUpSnapshot($record)) {
+                                    throw ValidationException::withMessages([
+                                        'next_step' => __('job-applications.validation.stale_follow_up'),
+                                    ]);
+                                }
 
-                            self::createApplicationEvent(
-                                $record,
-                                $type,
-                                $type->label(),
-                                trim((string) $data['communication_detail']),
-                                $record->status,
-                                null,
-                                $nextActionAt,
-                                $contactId,
-                                false,
-                                $channel,
-                            );
+                                $type = JobApplicationEventType::from($data['communication_direction']);
+                                $channel = CommunicationChannel::from($data['communication_channel']);
+                                $contactId = $data['contact_id'] ?? null;
+                                $nextStep = trim((string) ($data['next_step'] ?? ''));
+                                $nextActionAt = $data['next_action_at'] ?? null;
+
+                                $record->forceFill([
+                                    'next_step' => $nextStep !== '' ? $nextStep : null,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    $type,
+                                    $type->label(),
+                                    trim((string) $data['communication_detail']),
+                                    $record->status,
+                                    null,
+                                    $nextActionAt,
+                                    $contactId,
+                                    false,
+                                    $channel,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('markAsSent')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.mark_as_sent'))
                         ->icon(Heroicon::PaperAirplane)
                         ->color('success')
@@ -362,44 +385,53 @@ class JobApplicationsTable
                             ->canMarkAsSent($record->status) && $record->cv_version_id !== null
                         )
                         ->action(function ($record): void {
-                            $previousStatus = $record->status;
-                            app(ApplicationTransitionService::class)
-                                ->ensureCanMarkAsSent($previousStatus);
+                            try {
+                                $record->refresh();
 
-                            app(ApplicationTransitionService::class)
-                                ->ensureHasCvVersion($record->cv_version_id);
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)
+                                    ->ensureCanMarkAsSent($previousStatus);
 
-                            $locale = app()->getLocale();
-                            $nextStep = __(
-                                'job-applications.quick_actions.next_steps.send_follow_up',
-                                [],
-                                $locale,
-                            );
-                            $nextActionAt = today()->addDays(7);
+                                app(ApplicationTransitionService::class)
+                                    ->ensureHasCvVersion($record->cv_version_id);
 
-                            $record->forceFill([
-                                'status' => ApplicationStatus::Sent->value,
-                                'sent_at' => today(),
-                                'next_step' => $nextStep,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
-
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::ApplicationSent,
-                                __(
-                                    'job-application-events.types.application_sent',
+                                $locale = app()->getLocale();
+                                $nextStep = __(
+                                    'job-applications.quick_actions.next_steps.send_follow_up',
                                     [],
                                     $locale,
-                                ),
-                                $nextStep,
-                                $previousStatus,
-                                ApplicationStatus::Sent,
-                                $nextActionAt,
-                            );
+                                );
+                                $nextActionAt = today()->addDays(7);
+
+                                $record->forceFill([
+                                    'status' => ApplicationStatus::Sent->value,
+                                    'sent_at' => today(),
+                                    'next_step' => $nextStep,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::ApplicationSent,
+                                    __(
+                                        'job-application-events.types.application_sent',
+                                        [],
+                                        $locale,
+                                    ),
+                                    $nextStep,
+                                    $previousStatus,
+                                    ApplicationStatus::Sent,
+                                    $nextActionAt,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('markAsTechnicalTest')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.mark_as_technical_test'))
                         ->icon(Heroicon::CodeBracketSquare)
                         ->color('primary')
@@ -509,46 +541,55 @@ class JobApplicationsTable
                         )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
-                            $previousStatus = $record->status;
-                            app(ApplicationTransitionService::class)
-                                ->ensureCanMarkAsTechnicalTest($previousStatus);
-                            $locale = app()->getLocale();
+                            try {
+                                $record->refresh();
 
-                            $nextStep = trim((string) ($data['next_step'] ?? ''));
-                            $notes = trim((string) ($data['notes_to_append'] ?? ''));
-                            $nextActionAt = $data['next_action_at'] ?? null;
-                            $message = trim((string) $data['communication_detail']);
-                            $communicationChannel = CommunicationChannel::from(
-                                $data['communication_channel'],
-                            );
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)
+                                    ->ensureCanMarkAsTechnicalTest($previousStatus);
+                                $locale = app()->getLocale();
 
-                            $contactId = $data['contact_id'] ?? null;
+                                $nextStep = trim((string) ($data['next_step'] ?? ''));
+                                $notes = trim((string) ($data['notes_to_append'] ?? ''));
+                                $nextActionAt = $data['next_action_at'] ?? null;
+                                $message = trim((string) $data['communication_detail']);
+                                $communicationChannel = CommunicationChannel::from(
+                                    $data['communication_channel'],
+                                );
 
-                            $record->forceFill([
-                                'status' => ApplicationStatus::TechnicalTest->value,
-                                'next_step' => $nextStep,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
+                                $contactId = $data['contact_id'] ?? null;
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::TechnicalTest,
-                                __(
-                                    'job-application-events.types.technical_test',
-                                    [],
-                                    $locale,
-                                ),
-                                self::eventBody($message, $notes),
-                                $previousStatus,
-                                ApplicationStatus::TechnicalTest,
-                                $nextActionAt,
-                                $contactId,
-                                false,
-                                $communicationChannel,
-                            );
+                                $record->forceFill([
+                                    'status' => ApplicationStatus::TechnicalTest->value,
+                                    'next_step' => $nextStep,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::TechnicalTest,
+                                    __(
+                                        'job-application-events.types.technical_test',
+                                        [],
+                                        $locale,
+                                    ),
+                                    self::eventBody($message, $notes),
+                                    $previousStatus,
+                                    ApplicationStatus::TechnicalTest,
+                                    $nextActionAt,
+                                    $contactId,
+                                    false,
+                                    $communicationChannel,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('markFollowUpSent')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.mark_follow_up_sent'))
                         ->icon(Heroicon::PaperAirplane)
                         ->color('warning')
@@ -645,52 +686,59 @@ class JobApplicationsTable
                                 ->label(__('job-applications.quick_actions.fields.next_action_at'))
                                 ->default(today()->addDays(7)),
                         ])
-                        ->visible(fn (JobApplication $record): bool => in_array($record->status, [
-                            ApplicationStatus::Sent,
-                            ApplicationStatus::Responded,
-                            ApplicationStatus::Interview,
-                            ApplicationStatus::TechnicalTest,
-                            ApplicationStatus::WaitingFeedback,
-                        ], true))
+                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)
+                            ->canMarkFollowUpSent($record->status)
+                        )
                         ->modalSubmitAction(
                             fn (Action $action): Action => $action->color('primary'),
                         )
                         ->action(function (JobApplication $record, array $data): void {
-                            $previousStatus = $record->status;
-                            $locale = app()->getLocale();
+                            try {
+                                $record->refresh();
 
-                            $message = trim((string) $data['communication_detail']);
-                            $nextStep = trim((string) $data['next_step']);
-                            $nextActionAt = $data['next_action_at'] ?? null;
-                            $contactId = $data['contact_id'] ?? null;
-                            $communicationChannel = CommunicationChannel::from(
-                                $data['communication_channel'],
-                            );
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)
+                                    ->ensureCanMarkFollowUpSent($previousStatus);
+                                $locale = app()->getLocale();
 
-                            $record->forceFill([
-                                'next_step' => $nextStep,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
+                                $message = trim((string) $data['communication_detail']);
+                                $nextStep = trim((string) $data['next_step']);
+                                $nextActionAt = $data['next_action_at'] ?? null;
+                                $contactId = $data['contact_id'] ?? null;
+                                $communicationChannel = CommunicationChannel::from(
+                                    $data['communication_channel'],
+                                );
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::FollowUpSent,
-                                __(
-                                    'job-application-events.types.follow_up_sent',
-                                    [],
-                                    $locale,
-                                ),
-                                $message,
-                                $previousStatus,
-                                null,
-                                $nextActionAt,
-                                $contactId,
-                                false,
-                                $communicationChannel,
-                            );
+                                $record->forceFill([
+                                    'next_step' => $nextStep,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::FollowUpSent,
+                                    __(
+                                        'job-application-events.types.follow_up_sent',
+                                        [],
+                                        $locale,
+                                    ),
+                                    $message,
+                                    $previousStatus,
+                                    null,
+                                    $nextActionAt,
+                                    $contactId,
+                                    false,
+                                    $communicationChannel,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('pauseApplication')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.pause_application'))
                         ->icon(Heroicon::PauseCircle)
                         ->color('gray')
@@ -727,39 +775,48 @@ class JobApplicationsTable
                         )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
-                            $previousStatus = $record->status;
-                            app(ApplicationTransitionService::class)->ensureCanTransition(
-                                $previousStatus,
-                                ApplicationStatus::Paused,
-                            );
-                            $locale = app()->getLocale();
+                            try {
+                                $record->refresh();
 
-                            $nextStep = trim((string) ($data['next_step'] ?? ''));
-                            $notes = trim((string) ($data['notes_to_append'] ?? ''));
-                            $nextActionAt = $data['next_action_at'] ?? null;
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)->ensureCanTransition(
+                                    $previousStatus,
+                                    ApplicationStatus::Paused,
+                                );
+                                $locale = app()->getLocale();
 
-                            $record->forceFill([
-                                'status' => ApplicationStatus::Paused->value,
-                                'next_step' => $nextStep,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
+                                $nextStep = trim((string) ($data['next_step'] ?? ''));
+                                $notes = trim((string) ($data['notes_to_append'] ?? ''));
+                                $nextActionAt = $data['next_action_at'] ?? null;
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::Paused,
-                                __(
-                                    'job-application-events.types.paused',
-                                    [],
-                                    $locale,
-                                ),
-                                self::eventBody(null, $notes),
-                                $previousStatus,
-                                ApplicationStatus::Paused,
-                                $nextActionAt,
-                            );
+                                $record->forceFill([
+                                    'status' => ApplicationStatus::Paused->value,
+                                    'next_step' => $nextStep,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::Paused,
+                                    __(
+                                        'job-application-events.types.paused',
+                                        [],
+                                        $locale,
+                                    ),
+                                    self::eventBody(null, $notes),
+                                    $previousStatus,
+                                    ApplicationStatus::Paused,
+                                    $nextActionAt,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('rejectApplication')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.reject_application'))
                         ->icon(Heroicon::XCircle)
                         ->color('danger')
@@ -783,37 +840,46 @@ class JobApplicationsTable
                         )
                         )
                         ->action(function ($record, array $data): void {
-                            $previousStatus = $record->status;
-                            app(ApplicationTransitionService::class)->ensureCanTransition(
-                                $previousStatus,
-                                ApplicationStatus::Rejected,
-                            );
-                            $locale = app()->getLocale();
-                            $notes = trim((string) ($data['notes_to_append'] ?? ''));
+                            try {
+                                $record->refresh();
 
-                            $record->forceFill([
-                                'status' => ApplicationStatus::Rejected->value,
-                                'rejection_reason' => $data['rejection_reason'],
-                                'next_step' => null,
-                                'next_action_at' => null,
-                            ])->save();
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)->ensureCanTransition(
+                                    $previousStatus,
+                                    ApplicationStatus::Rejected,
+                                );
+                                $locale = app()->getLocale();
+                                $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::Rejected,
-                                __(
-                                    'job-application-events.types.rejected',
-                                    [],
-                                    $locale,
-                                ),
-                                self::eventBody(null, $notes),
-                                $previousStatus,
-                                ApplicationStatus::Rejected,
-                                null,
-                            );
+                                $record->forceFill([
+                                    'status' => ApplicationStatus::Rejected->value,
+                                    'rejection_reason' => $data['rejection_reason'],
+                                    'next_step' => null,
+                                    'next_action_at' => null,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::Rejected,
+                                    __(
+                                        'job-application-events.types.rejected',
+                                        [],
+                                        $locale,
+                                    ),
+                                    self::eventBody(null, $notes),
+                                    $previousStatus,
+                                    ApplicationStatus::Rejected,
+                                    null,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('markAsHired')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.mark_as_hired'))
                         ->icon(Heroicon::CheckCircle)
                         ->color('success')
@@ -832,36 +898,45 @@ class JobApplicationsTable
                         )
                         )
                         ->action(function ($record, array $data): void {
-                            $previousStatus = $record->status;
-                            app(ApplicationTransitionService::class)->ensureCanTransition(
-                                $previousStatus,
-                                ApplicationStatus::Hired,
-                            );
-                            $locale = app()->getLocale();
-                            $notes = trim((string) ($data['notes_to_append'] ?? ''));
+                            try {
+                                $record->refresh();
 
-                            $record->forceFill([
-                                'status' => ApplicationStatus::Hired->value,
-                                'next_step' => null,
-                                'next_action_at' => null,
-                            ])->save();
+                                $previousStatus = $record->status;
+                                app(ApplicationTransitionService::class)->ensureCanTransition(
+                                    $previousStatus,
+                                    ApplicationStatus::Hired,
+                                );
+                                $locale = app()->getLocale();
+                                $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::Hired,
-                                __(
-                                    'job-application-events.types.hired',
-                                    [],
-                                    $locale,
-                                ),
-                                self::eventBody(null, $notes),
-                                $previousStatus,
-                                ApplicationStatus::Hired,
-                                null,
-                            );
+                                $record->forceFill([
+                                    'status' => ApplicationStatus::Hired->value,
+                                    'next_step' => null,
+                                    'next_action_at' => null,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::Hired,
+                                    __(
+                                        'job-application-events.types.hired',
+                                        [],
+                                        $locale,
+                                    ),
+                                    self::eventBody(null, $notes),
+                                    $previousStatus,
+                                    ApplicationStatus::Hired,
+                                    null,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
                     Action::make('reopenApplication')
+                        ->databaseTransaction()
                         ->label(__('job-applications.actions.reopen_application'))
                         ->icon(Heroicon::ArrowPath)
                         ->color('primary')
@@ -905,47 +980,73 @@ class JobApplicationsTable
                         )
                         ->modalSubmitAction(fn (Action $action): Action => $action->color('primary'))
                         ->action(function ($record, array $data): void {
-                            $previousStatus = $record->status;
-                            $locale = app()->getLocale();
+                            try {
+                                $record->refresh();
 
-                            $statusTo = $data['status_to'];
-                            $destination = ApplicationStatus::from($statusTo);
+                                $previousStatus = $record->status;
+                                $locale = app()->getLocale();
 
-                            app(ApplicationTransitionService::class)
-                                ->ensureCanReopenTo($previousStatus, $destination);
-                            $nextStep = trim((string) ($data['next_step'] ?? ''));
-                            $notes = trim((string) ($data['notes_to_append'] ?? ''));
-                            $nextActionAt = $data['next_action_at'] ?? null;
+                                $statusTo = $data['status_to'];
+                                $destination = ApplicationStatus::from($statusTo);
 
-                            $record->forceFill([
-                                'status' => $statusTo,
-                                'next_step' => $nextStep,
-                                'next_action_at' => $nextActionAt,
-                            ])->save();
+                                app(ApplicationTransitionService::class)
+                                    ->ensureCanReopenTo($previousStatus, $destination);
+                                $nextStep = trim((string) ($data['next_step'] ?? ''));
+                                $notes = trim((string) ($data['notes_to_append'] ?? ''));
+                                $nextActionAt = $data['next_action_at'] ?? null;
 
-                            self::createApplicationEvent(
-                                $record,
-                                JobApplicationEventType::Reopened,
-                                __(
-                                    'job-application-events.types.reopened',
-                                    [],
-                                    $locale,
-                                ),
-                                self::eventBody(null, $notes),
-                                $previousStatus,
-                                $statusTo,
-                                $nextActionAt,
-                            );
+                                $record->forceFill([
+                                    'status' => $statusTo,
+                                    'next_step' => $nextStep,
+                                    'next_action_at' => $nextActionAt,
+                                ])->save();
+
+                                self::createApplicationEvent(
+                                    $record,
+                                    JobApplicationEventType::Reopened,
+                                    __(
+                                        'job-application-events.types.reopened',
+                                        [],
+                                        $locale,
+                                    ),
+                                    self::eventBody(null, $notes),
+                                    $previousStatus,
+                                    $statusTo,
+                                    $nextActionAt,
+                                );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
                         }),
 
-                    DeleteAction::make(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->databaseTransaction()
+                        ->using(function ($records): void {
+                            foreach ($records as $record) {
+                                if (! $record->delete()) {
+                                    throw new RuntimeException('Bulk application deletion was cancelled.');
+                                }
+                            }
+                        }),
                 ]),
             ]);
+    }
+
+    private static function notifyValidationFailure(ValidationException $exception): void
+    {
+        Notification::make()
+            ->danger()
+            ->title(collect($exception->errors())->flatten()->unique()->implode(' '))
+            ->persistent()
+            ->send();
     }
 
     private static function createAndAttachContact(
@@ -987,23 +1088,49 @@ class JobApplicationsTable
         bool $fallbackToPrimaryContact = true,
         ?CommunicationChannel $communicationChannel = null,
     ): void {
+        $contactId ??= $fallbackToPrimaryContact
+            ? self::primaryContactId($record)
+            : null;
+
+        if ($contactId !== null && ! JobApplicationContact::query()
+            ->where('job_application_id', $record->getKey())
+            ->where('contact_id', $contactId)
+            ->exists()) {
+            throw ValidationException::withMessages([
+                'contact_id' => __('contacts.validation.not_attached_to_application'),
+            ]);
+        }
+
+        $occurredAt = now();
+
+        if ($record->created_at !== null && $occurredAt->copy()->startOfDay()->lt($record->created_at->copy()->startOfDay())) {
+            throw ValidationException::withMessages([
+                'occurred_at' => __('job-application-events.validation.occurred_at_min_date'),
+            ]);
+        }
+
         $event = $record->events()->make([
             'type' => $type->value,
             'communication_channel' => $communicationChannel?->value,
-            'occurred_at' => now(),
+            'occurred_at' => $occurredAt,
             'title' => $title,
             'body' => $body,
-            'contact_id' => $contactId ?? (
-                $fallbackToPrimaryContact
-                    ? self::primaryContactId($record)
-                    : null
-            ),
+            'contact_id' => $contactId,
             'status_from' => self::statusValue($statusFrom),
             'status_to' => self::statusValue($statusTo),
             'next_action_at' => $nextActionAt,
         ]);
 
         $event->saveQuietly();
+    }
+
+    private static function followUpSnapshot(JobApplication $record): string
+    {
+        return hash('sha256', serialize([
+            $record->status->value,
+            $record->next_step,
+            $record->next_action_at?->toDateString(),
+        ]));
     }
 
     private static function primaryContactId(JobApplication $record): ?int

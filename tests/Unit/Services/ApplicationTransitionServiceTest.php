@@ -514,3 +514,84 @@ test('missing cv version validation returns the correct field and translated mes
         ]);
     }
 })->with(require __DIR__.'/../../../config/locales.php');
+
+test('it allows follow-up registration only for supported application statuses', function (
+    ApplicationStatus $status,
+) {
+    $service = new ApplicationTransitionService;
+
+    $expected = in_array($status, [
+        ApplicationStatus::Sent,
+        ApplicationStatus::Responded,
+        ApplicationStatus::Interview,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::WaitingFeedback,
+    ], true);
+
+    expect($service->canMarkFollowUpSent($status))
+        ->toBe($expected);
+})->with(ApplicationStatus::cases());
+
+test('ensure can mark follow up sent enforces the source status restrictions', function (
+    ApplicationStatus $status,
+) {
+    $service = new ApplicationTransitionService;
+
+    $allowed = in_array($status, [
+        ApplicationStatus::Sent,
+        ApplicationStatus::Responded,
+        ApplicationStatus::Interview,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::WaitingFeedback,
+    ], true);
+
+    if ($allowed) {
+        expect(fn () => $service->ensureCanMarkFollowUpSent($status))
+            ->not->toThrow(ValidationException::class);
+
+        return;
+    }
+
+    expect(fn () => $service->ensureCanMarkFollowUpSent($status))
+        ->toThrow(ValidationException::class);
+})->with(ApplicationStatus::cases());
+
+test('follow up validation returns the correct field and translated message', function (
+    ApplicationStatus $status,
+    string $locale,
+) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $service = new ApplicationTransitionService;
+
+        $translationKey = 'job-applications.validation.follow_up_not_allowed';
+
+        expect(app('translator')->hasForLocale($translationKey, $locale))
+            ->toBeTrue();
+
+        $expectedMessage = __($translationKey, [
+            'status' => $status->label(),
+        ]);
+
+        try {
+            $service->ensureCanMarkFollowUpSent($status);
+
+            $this->fail('Expected a validation exception.');
+        } catch (ValidationException $exception) {
+            expect($exception->errors())->toBe([
+                'status' => [$expectedMessage],
+            ]);
+        }
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+    ApplicationStatus::FollowUpSent,
+])->with(require __DIR__.'/../../../config/locales.php');

@@ -7,6 +7,7 @@ use App\Enums\InterviewModality;
 use App\Enums\InterviewResult;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Models\Concerns\HasTransactionalPersistence;
 use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -15,6 +16,8 @@ use Illuminate\Validation\ValidationException;
 
 class Interview extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'job_application_id',
         'interview_at',

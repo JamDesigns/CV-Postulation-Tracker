@@ -8,6 +8,7 @@ use App\Enums\TechnicalAssessmentDirection;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
 use App\Models\JobApplication;
+use App\Models\JobApplicationEvent;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 
@@ -639,3 +640,139 @@ test('it provides a translated validation message when changing the application 
         app()->setLocale($originalLocale);
     }
 })->with(require __DIR__.'/../../../config/locales.php');
+
+test('it rolls back interview creation when event creation fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Interview Event Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review response',
+        'next_action_at' => '2026-11-02',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    JobApplicationEvent::creating(
+        function (JobApplicationEvent $event) use ($application): void {
+            if ($event->job_application_id !== $application->getKey()) {
+                return;
+            }
+
+            throw new RuntimeException(
+                'Simulated interview event creation failure.',
+            );
+        },
+    );
+
+    expect(fn () => $application->interviews()->create([
+        'interview_at' => '2026-11-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated interview event creation failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->interviews()->count('*'))
+        ->toBe(0)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it rolls back interview and event creation when application synchronization fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Interview Synchronization Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review response',
+        'next_action_at' => '2026-11-02',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): void {
+            if (
+                $record->getKey() !== $application->getKey()
+                || $record->status !== ApplicationStatus::Interview
+            ) {
+                return;
+            }
+
+            throw new RuntimeException(
+                'Simulated interview synchronization failure.',
+            );
+        },
+    );
+
+    expect(fn () => $application->interviews()->create([
+        'interview_at' => '2026-11-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated interview synchronization failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->interviews()->count('*'))
+        ->toBe(0)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it rolls back an interview result update when application synchronization fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Interview Result Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_at' => '2026-11-06 10:30:00',
+        'interview_type' => InterviewType::Hr,
+        'result' => InterviewResult::Pending,
+    ]);
+
+    $event = $interview->events()->sole();
+
+    $originalApplicationAttributes = $application->refresh()->getAttributes();
+    $originalInterviewAttributes = $interview->refresh()->getAttributes();
+    $originalEventAttributes = $event->refresh()->getAttributes();
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): void {
+            if (
+                $record->getKey() !== $application->getKey()
+                || $record->status !== ApplicationStatus::WaitingFeedback
+            ) {
+                return;
+            }
+
+            throw new RuntimeException(
+                'Simulated interview result synchronization failure.',
+            );
+        },
+    );
+
+    expect(fn () => $interview->update([
+        'result' => InterviewResult::WaitingFeedback,
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated interview result synchronization failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalApplicationAttributes)
+        ->and($interview->fresh()->getAttributes())
+        ->toBe($originalInterviewAttributes)
+        ->and($event->fresh()->getAttributes())
+        ->toBe($originalEventAttributes)
+        ->and($application->interviews()->count('*'))
+        ->toBe(1)
+        ->and($application->events()->count('*'))
+        ->toBe(1);
+});

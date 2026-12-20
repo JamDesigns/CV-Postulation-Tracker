@@ -30,6 +30,9 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
+use RuntimeException;
 
 class EventsRelationManager extends RelationManager
 {
@@ -278,6 +281,7 @@ class EventsRelationManager extends RelationManager
             ])
             ->headerActions([
                 CreateAction::make()
+                    ->databaseTransaction()
                     ->label(__('job-application-events.actions.create'))
                     ->after(fn () => $this
                         ->dispatch('job-application-updated')
@@ -287,13 +291,26 @@ class EventsRelationManager extends RelationManager
                 ActionGroup::make([
                     ViewAction::make()
                         ->modalHeading(__('job-application-events.actions.view')),
-                    EditAction::make(),
-                    DeleteAction::make(),
+                    EditAction::make()
+                        ->databaseTransaction(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->databaseTransaction()
+                        ->using(function (Collection|LazyCollection $records): void {
+                            foreach ($records as $record) {
+                                /** @var Model $record */
+                                if (! $record->delete()) {
+                                    throw new RuntimeException(
+                                        'Bulk application event deletion was cancelled.',
+                                    );
+                                }
+                            }
+                        }),
                 ]),
             ]);
     }

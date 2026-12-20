@@ -69,6 +69,8 @@ return [
         'salary_expectation_max_gte_min' => 'The maximum salary expectation must be greater than or equal to the minimum salary expectation.',
         'invalid_status_transition' => 'Changing the status from ":from" to ":to" is not allowed.',
         'legacy_status_not_allowed' => 'A legacy status cannot be assigned to an application.',
+        'follow_up_not_allowed' => 'A follow-up cannot be recorded when the application is in the ":status" status.',
+        'stale_follow_up' => 'The follow-up details have changed since you opened the form. Close and reopen it before continuing.',
     ],
 
     'actions' => [
