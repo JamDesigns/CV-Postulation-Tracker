@@ -9,6 +9,7 @@ use App\Enums\CvLanguage;
 use App\Enums\NextActionUrgency;
 use App\Enums\SourceType;
 use App\Enums\WorkMode;
+use App\Models\Concerns\HasTransactionalPersistence;
 use App\Services\ExchangeRateService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -19,6 +20,8 @@ use Illuminate\Validation\ValidationException;
 
 class JobApplication extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'cv_version_id',
         'company_id',

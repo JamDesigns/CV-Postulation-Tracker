@@ -4,11 +4,14 @@ namespace App\Models;
 
 use App\Enums\ApplicationContactRole;
 use App\Enums\ApplicationContactSource;
+use App\Models\Concerns\HasTransactionalPersistence;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 
 class JobApplicationContact extends Pivot
 {
+    use HasTransactionalPersistence;
+
     protected $table = 'contact_job_application';
 
     public $incrementing = true;

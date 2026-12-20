@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasTransactionalPersistence;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -9,6 +10,8 @@ use Illuminate\Validation\ValidationException;
 
 class Contact extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'name',
         'organization',

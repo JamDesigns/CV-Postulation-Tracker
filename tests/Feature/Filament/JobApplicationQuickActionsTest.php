@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\ApplicationRejectionReason;
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
 use App\Enums\JobApplicationEventType;
@@ -9,8 +10,13 @@ use App\Models\CvVersion;
 use App\Models\JobApplication;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
+
+use function Pest\Laravel\withExceptionHandling;
+use function Pest\Laravel\withoutExceptionHandling;
 
 beforeEach(function (): void {
     $user = User::factory()->create();
@@ -558,3 +564,351 @@ test('mark as sent cannot modify a pending application without a CV version', fu
         ->and($application->events()->count('*'))
         ->toBe(0);
 });
+
+dataset('transactional quick application actions', [
+    'register communication' => [
+        'registerCommunication',
+        ApplicationStatus::Sent,
+        ApplicationStatus::Sent,
+    ],
+    'mark as sent' => [
+        'markAsSent',
+        ApplicationStatus::Pending,
+        ApplicationStatus::Sent,
+    ],
+    'mark as technical test' => [
+        'markAsTechnicalTest',
+        ApplicationStatus::Responded,
+        ApplicationStatus::TechnicalTest,
+    ],
+    'mark follow up sent' => [
+        'markFollowUpSent',
+        ApplicationStatus::Sent,
+        ApplicationStatus::Sent,
+    ],
+    'pause application' => [
+        'pauseApplication',
+        ApplicationStatus::Sent,
+        ApplicationStatus::Paused,
+    ],
+    'reject application' => [
+        'rejectApplication',
+        ApplicationStatus::Sent,
+        ApplicationStatus::Rejected,
+    ],
+    'mark as hired' => [
+        'markAsHired',
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::Hired,
+    ],
+    'reopen application' => [
+        'reopenApplication',
+        ApplicationStatus::Paused,
+        ApplicationStatus::Sent,
+    ],
+]);
+
+function transactionalQuickActionData(string $actionName): array
+{
+    $followUpData = [
+        'next_step' => 'Updated next step',
+        'next_action_at' => '2026-09-25',
+    ];
+
+    $communicationData = [
+        'communication_channel' => CommunicationChannel::Email->value,
+        'communication_detail' => 'Transactional communication test.',
+    ];
+
+    $notesData = [
+        'notes_to_append' => 'Transactional action notes.',
+    ];
+
+    return match ($actionName) {
+        'registerCommunication' => [
+            ...$followUpData,
+            ...$communicationData,
+            'communication_direction' => JobApplicationEventType::CommunicationReceived->value,
+        ],
+        'markAsSent' => [],
+        'markAsTechnicalTest' => [
+            ...$followUpData,
+            ...$communicationData,
+            ...$notesData,
+        ],
+        'markFollowUpSent' => [
+            ...$followUpData,
+            ...$communicationData,
+        ],
+        'pauseApplication' => [
+            ...$followUpData,
+            ...$notesData,
+        ],
+        'rejectApplication' => [
+            ...$notesData,
+            'rejection_reason' => ApplicationRejectionReason::cases()[0]->value,
+        ],
+        'markAsHired' => $notesData,
+        'reopenApplication' => [
+            ...$followUpData,
+            ...$notesData,
+            'status_to' => ApplicationStatus::Sent->value,
+        ],
+    };
+}
+
+test('it rolls back quick action changes when event insertion fails', function (
+    string $actionName,
+    ApplicationStatus $source,
+    ApplicationStatus $destination,
+) {
+    $application = createQuickActionApplication(
+        'Transactional Quick Action Company',
+        $source,
+        $source === ApplicationStatus::Pending
+            ? null
+            : '2026-09-10',
+    );
+
+    $cvVersion = CvVersion::query()->create([
+        'name' => 'Transactional Quick Action CV',
+        'language' => 'spanish',
+    ]);
+
+    $application->forceFill([
+        'cv_version_id' => $cvVersion->id,
+        'next_step' => 'Original next step',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $originalEvents = $application->events()
+        ->orderBy('id', 'asc')
+        ->get()
+        ->toArray();
+
+    $action = TestAction::make($actionName)
+        ->table($application);
+
+    $component = Livewire::test(ListJobApplications::class)
+        ->assertActionVisible($action);
+
+    withoutExceptionHandling();
+
+    $applicationId = (int) $application->getKey();
+
+    DB::unprepared(
+        <<<SQL
+        CREATE TEMP TRIGGER fail_quick_action_event_insert
+        BEFORE INSERT ON job_application_events
+        WHEN NEW.job_application_id = {$applicationId}
+        BEGIN
+            SELECT RAISE(
+                ABORT,
+                'Simulated quick action event insertion failure.'
+            );
+        END;
+        SQL,
+    );
+
+    try {
+        expect(fn () => $component->callAction(
+            $action,
+            data: transactionalQuickActionData($actionName),
+        ))->toThrow(
+            QueryException::class,
+            'Simulated quick action event insertion failure.',
+        );
+
+        expect($application->refresh()->getAttributes())
+            ->toBe($originalAttributes)
+            ->and($application->status)
+            ->toBe($source)
+            ->and(
+                $application->events()
+                    ->orderBy('id', 'asc')
+                    ->get()
+                    ->toArray(),
+            )
+            ->toBe($originalEvents);
+    } finally {
+        DB::unprepared(
+            'DROP TRIGGER IF EXISTS fail_quick_action_event_insert',
+        );
+    }
+
+    withExceptionHandling();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make($actionName)->table($application),
+            data: transactionalQuickActionData($actionName),
+        )
+        ->assertHasNoFormErrors();
+
+    expect($application->refresh()->status)
+        ->toBe($destination)
+        ->and($application->events()->count('*'))
+        ->toBe(count($originalEvents) + 1);
+})->with('transactional quick application actions');
+
+dataset('stale communication follow up fields', [
+    'changed status' => [
+        ['status' => ApplicationStatus::Responded],
+    ],
+    'changed next step' => [
+        ['next_step' => 'Externally updated next step'],
+    ],
+    'changed next action date' => [
+        ['next_action_at' => '2026-09-28'],
+    ],
+]);
+
+test('register communication rejects stale follow up data without overwriting newer changes', function (
+    array $externalChanges,
+) {
+    $application = createQuickActionApplication(
+        'Stale Communication Company',
+        ApplicationStatus::Sent,
+        '2026-09-10',
+    );
+
+    $application->forceFill([
+        'next_step' => 'Original next step',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $action = TestAction::make('registerCommunication')
+        ->table($application);
+
+    $component = Livewire::test(ListJobApplications::class)
+        ->mountAction($action);
+
+    $externalApplication = JobApplication::query()
+        ->findOrFail($application->getKey());
+
+    $externalApplication->forceFill($externalChanges)->save();
+
+    $expectedAttributes = $externalApplication
+        ->refresh()
+        ->getAttributes();
+
+    $component
+        ->fillForm(
+            transactionalQuickActionData('registerCommunication'),
+        )
+        ->callMountedAction();
+
+    $component->assertHasErrors(['next_step']);
+
+    $component->assertNotified(
+        __('job-applications.validation.stale_follow_up'),
+    );
+
+    expect($component->instance()->getErrorBag()->first('next_step'))
+        ->toBe(__('job-applications.validation.stale_follow_up'));
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($expectedAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+})->with('stale communication follow up fields');
+
+dataset('quick actions with communication contacts', [
+    'register communication' => ['registerCommunication'],
+    'mark as technical test' => ['markAsTechnicalTest'],
+    'mark follow up sent' => ['markFollowUpSent'],
+]);
+
+test('communication quick actions reject contacts not attached to the application', function (
+    string $actionName,
+) {
+    $application = createQuickActionApplication(
+        'Invalid Communication Contact Company',
+        ApplicationStatus::Sent,
+        '2026-09-10',
+    );
+
+    $application->forceFill([
+        'next_step' => 'Original next step',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $contact = createQuickActionContact(
+        'Detached Communication Contact',
+    );
+
+    $application->contacts()->attach($contact->id, [
+        'is_primary' => true,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $action = TestAction::make($actionName)
+        ->table($application);
+
+    $component = Livewire::test(ListJobApplications::class)
+        ->mountAction($action);
+
+    $component->fillForm([
+        ...transactionalQuickActionData($actionName),
+        'contact_id' => $contact->id,
+    ]);
+
+    $application->contacts()->detach($contact->id);
+
+    $component
+        ->callMountedAction()
+        ->assertHasFormErrors(['contact_id']);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0)
+        ->and($application->contacts()->count('*'))
+        ->toBe(0)
+        ->and(Contact::query()->whereKey($contact->id)->exists())
+        ->toBeTrue();
+})->with('quick actions with communication contacts');
+
+test('quick actions roll back changes when the event date precedes application creation', function (
+    string $actionName,
+) {
+    $application = createQuickActionApplication(
+        'Invalid Quick Action Event Date Company',
+        ApplicationStatus::Sent,
+        '2026-09-10',
+    );
+
+    $application->forceFill([
+        'created_at' => '2026-09-14 10:00:00',
+        'next_step' => 'Original next step',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $component = Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make($actionName)->table($application),
+            data: transactionalQuickActionData($actionName),
+        );
+
+    $component->assertHasErrors(['occurred_at']);
+
+    $component->assertNotified(
+        __('job-application-events.validation.occurred_at_min_date'),
+    );
+
+    expect($component->instance()->getErrorBag()->first('occurred_at'))
+        ->toBe(__('job-application-events.validation.occurred_at_min_date'));
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+})->with([
+    'registerCommunication',
+    'markAsTechnicalTest',
+]);

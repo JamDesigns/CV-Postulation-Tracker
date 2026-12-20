@@ -139,6 +139,7 @@ class ContactsRelationManager extends RelationManager
             ->recordTitle(fn (Contact $record): string => $record->display_name)
             ->headerActions([
                 CreateAction::make()
+                    ->databaseTransaction()
                     ->label(__('contacts.actions.create'))
                     ->modalHeading(__('contacts.actions.create'))
                     ->schema([
@@ -173,6 +174,7 @@ class ContactsRelationManager extends RelationManager
                             ->columnSpanFull(),
                     ]),
                 AttachAction::make()
+                    ->databaseTransaction()
                     ->label(__('contacts.actions.attach_existing'))
                     ->modalHeading(__('contacts.actions.attach_existing'))
                     ->modalWidth('2xl')
@@ -232,6 +234,7 @@ class ContactsRelationManager extends RelationManager
                 ActionGroup::make([
                     ViewAction::make(),
                     Action::make('editRelationship')
+                        ->databaseTransaction()
                         ->label(__('contacts.actions.edit_relationship'))
                         ->modalHeading(__('contacts.actions.edit_relationship'))
                         ->modalWidth('2xl')
@@ -279,7 +282,8 @@ class ContactsRelationManager extends RelationManager
                             $pivot->save();
                         }),
 
-                    DetachAction::make(),
+                    DetachAction::make()
+                        ->databaseTransaction(),
                 ]),
             ]);
     }

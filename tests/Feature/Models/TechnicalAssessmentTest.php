@@ -648,3 +648,102 @@ test('it preserves the scheduled date as the next action without treating it as 
         ->and($application->next_action_at?->toDateString())
         ->toBe('2026-08-20');
 });
+
+test('it rolls back technical assessment creation when application synchronization fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Creation Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review response',
+        'next_action_at' => '2026-08-18',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): void {
+            if (
+                $record->getKey() !== $application->getKey()
+                || $record->status !== ApplicationStatus::TechnicalTest
+            ) {
+                return;
+            }
+
+            throw new RuntimeException(
+                'Simulated technical assessment synchronization failure.',
+            );
+        },
+    );
+
+    expect(fn () => $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-15 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated technical assessment synchronization failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->technicalAssessments()->count('*'))
+        ->toBe(0)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});
+
+test('it rolls back technical assessment completion when application synchronization fails', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Completion Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $assessment = $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-15 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $originalApplicationAttributes = $application->refresh()->getAttributes();
+    $originalAssessmentAttributes = $assessment->refresh()->getAttributes();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest);
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): void {
+            if (
+                $record->getKey() !== $application->getKey()
+                || $record->status !== ApplicationStatus::WaitingFeedback
+            ) {
+                return;
+            }
+
+            throw new RuntimeException(
+                'Simulated technical assessment completion failure.',
+            );
+        },
+    );
+
+    expect(fn () => $assessment->update([
+        'status' => TechnicalAssessmentStatus::Finished,
+        'finished_at' => '2026-08-20 17:00:00',
+    ]))->toThrow(
+        RuntimeException::class,
+        'Simulated technical assessment completion failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalApplicationAttributes)
+        ->and($assessment->fresh()->getAttributes())
+        ->toBe($originalAssessmentAttributes)
+        ->and($application->technicalAssessments()->count('*'))
+        ->toBe(1)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+});

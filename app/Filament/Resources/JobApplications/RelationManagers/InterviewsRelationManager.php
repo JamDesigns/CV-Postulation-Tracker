@@ -82,6 +82,7 @@ class InterviewsRelationManager extends RelationManager
             ])
             ->headerActions([
                 CreateAction::make()
+                    ->databaseTransaction()
                     ->label(__('interviews.actions.create'))
                     ->modalHeading(__('interviews.actions.create'))
                     ->after(fn () => $this
@@ -92,8 +93,10 @@ class InterviewsRelationManager extends RelationManager
                 ActionGroup::make([
                     ViewAction::make()
                         ->modalHeading(__('interviews.actions.view')),
-                    EditAction::make(),
-                    DeleteAction::make(),
+                    EditAction::make()
+                        ->databaseTransaction(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->defaultSort('created_at', 'desc');

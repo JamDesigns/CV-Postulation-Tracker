@@ -7,6 +7,7 @@ use App\Enums\NextActionUrgency;
 use App\Models\CvVersion;
 use App\Models\JobApplication;
 use App\Models\TechnicalDossierVersion;
+use App\Services\ExchangeRateService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -16,6 +17,7 @@ use Illuminate\Validation\ValidationException;
 use function Pest\Laravel\assertDatabaseCount;
 use function Pest\Laravel\assertDatabaseHas;
 use function Pest\Laravel\assertDatabaseMissing;
+use function Pest\Laravel\mock;
 
 $ecbXml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -935,3 +937,126 @@ test('it returns a translated validation error when assigning a legacy status', 
         __('job-applications.validation.legacy_status_not_allowed'),
     );
 })->with(require __DIR__.'/../../../config/locales.php');
+
+test('it rolls back application creation when exchange rate persistence fails', function () {
+    mock(ExchangeRateService::class)
+        ->shouldReceive('replaceSnapshot')
+        ->once()
+        ->andThrow(new RuntimeException('Simulated exchange rate persistence failure.'));
+
+    expect(fn () => JobApplication::query()->create([
+        'company_id' => companyId('Application Creation Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'salary_min' => 42000,
+        'currency' => Currency::USD,
+    ]))->toThrow(RuntimeException::class, 'Simulated exchange rate persistence failure.');
+
+    assertDatabaseCount('job_applications', 0);
+    assertDatabaseCount('job_application_exchange_rates', 0);
+});
+
+test('it rolls back application and exchange rate changes when snapshot replacement fails', function () use ($ecbXml) {
+    Http::fake([
+        'https://www.ecb.europa.eu/*' => Http::response($ecbXml),
+    ]);
+
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Application Update Transaction Company'),
+        'job_title' => 'Backend Developer',
+        'salary_min' => 42000,
+        'currency' => Currency::USD,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalRates = $application->exchangeRates()->orderBy('id', 'asc')->get()->toArray();
+
+    expect($originalRates)->toHaveCount(3);
+
+    mock(ExchangeRateService::class)
+        ->shouldReceive('replaceSnapshot')
+        ->once()
+        ->andReturnUsing(function (JobApplication $record): void {
+            $record->exchangeRates()->delete();
+            $record->exchangeRates()->create([
+                'currency' => Currency::EUR,
+                'rate' => 1.25,
+                'rate_date' => '2026-08-14',
+            ]);
+
+            throw new RuntimeException('Simulated partial exchange rate replacement failure.');
+        });
+
+    expect(fn () => $application->forceFill([
+        'salary_min' => 45000,
+        'currency' => Currency::GBP,
+    ])->save())->toThrow(
+        RuntimeException::class,
+        'Simulated partial exchange rate replacement failure.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->exchangeRates()->orderBy('id', 'asc')->get()->toArray())
+        ->toBe($originalRates);
+});
+
+test('it preserves the original currency and exchange rates when the ECB is unavailable', function () use ($ecbXml) {
+    Http::fake([
+        'https://www.ecb.europa.eu/*' => Http::sequence()
+            ->push($ecbXml)
+            ->whenEmpty(Http::response('Service unavailable', 503)),
+    ]);
+
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Unavailable ECB Currency Change Company'),
+        'job_title' => 'Backend Developer',
+        'salary_min' => 42000,
+        'currency' => Currency::USD,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalRates = $application->exchangeRates()->orderBy('id', 'asc')->get()->toArray();
+
+    expect($originalRates)->toHaveCount(3);
+
+    Cache::forget('ecb.exchange_rates.latest');
+
+    expect(fn () => $application->forceFill([
+        'currency' => Currency::GBP,
+    ])->save())->toThrow(
+        RuntimeException::class,
+        'Unable to replace exchange rates after a currency change.',
+    );
+
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->exchangeRates()->orderBy('id', 'asc')->get()->toArray())
+        ->toBe($originalRates);
+});
+
+test('it allows application creation without exchange rates when the ECB is unavailable', function () {
+    Http::fake([
+        'https://www.ecb.europa.eu/*' => Http::response('Service unavailable', 503),
+    ]);
+
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Unavailable ECB Application Creation Company'),
+        'job_title' => 'Backend Developer',
+        'salary_min' => 42000,
+        'currency' => Currency::USD,
+    ]);
+
+    $application->refresh();
+
+    expect($application->exists)
+        ->toBeTrue()
+        ->and((float) $application->salary_min)
+        ->toBe(42000.0)
+        ->and($application->currency)
+        ->toBe(Currency::USD)
+        ->and($application->exchangeRates()->count('*'))
+        ->toBe(0);
+
+    assertDatabaseCount('job_applications', 1);
+    assertDatabaseCount('job_application_exchange_rates', 0);
+});

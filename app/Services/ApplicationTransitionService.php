@@ -134,6 +134,31 @@ class ApplicationTransitionService
             );
     }
 
+    public function canMarkFollowUpSent(ApplicationStatus $from): bool
+    {
+        return in_array($from, [
+            ApplicationStatus::Sent,
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ], true);
+    }
+
+    public function ensureCanMarkFollowUpSent(
+        ApplicationStatus $from,
+    ): void {
+        if ($this->canMarkFollowUpSent($from)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'status' => __('job-applications.validation.follow_up_not_allowed', [
+                'status' => $from->label(),
+            ]),
+        ]);
+    }
+
     public function canReopen(ApplicationStatus $from): bool
     {
         return in_array($from, [

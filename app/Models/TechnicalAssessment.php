@@ -8,6 +8,7 @@ use App\Enums\TechnicalAssessmentModality;
 use App\Enums\TechnicalAssessmentResult;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
+use App\Models\Concerns\HasTransactionalPersistence;
 use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -15,6 +16,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class TechnicalAssessment extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'job_application_id',
         'test_type',

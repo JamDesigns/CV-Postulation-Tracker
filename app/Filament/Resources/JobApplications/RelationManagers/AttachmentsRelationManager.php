@@ -29,7 +29,10 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
+use RuntimeException;
 
 class AttachmentsRelationManager extends RelationManager
 {
@@ -328,7 +331,8 @@ class AttachmentsRelationManager extends RelationManager
                 //
             ])
             ->headerActions([
-                CreateAction::make(),
+                CreateAction::make()
+                    ->databaseTransaction(),
             ])
             ->recordActions([
                 ActionGroup::make([
@@ -355,13 +359,26 @@ class AttachmentsRelationManager extends RelationManager
                             ),
                         ),
 
-                    EditAction::make(),
-                    DeleteAction::make(),
+                    EditAction::make()
+                        ->databaseTransaction(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->databaseTransaction()
+                        ->using(function (Collection|LazyCollection $records): void {
+                            foreach ($records as $record) {
+                                /** @var Model $record */
+                                if (! $record->delete()) {
+                                    throw new RuntimeException(
+                                        'Bulk attachment deletion was cancelled.',
+                                    );
+                                }
+                            }
+                        }),
                 ]),
             ])
             ->defaultSort('created_at', 'desc');

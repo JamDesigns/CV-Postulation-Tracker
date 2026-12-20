@@ -110,6 +110,7 @@ class TechnicalAssessmentsRelationManager extends RelationManager
             ])
             ->headerActions([
                 CreateAction::make()
+                    ->databaseTransaction()
                     ->label(__('technical-assessments.actions.create'))
                     ->modalHeading(__('technical-assessments.actions.create'))
                     ->after(fn () => $this
@@ -129,8 +130,10 @@ class TechnicalAssessmentsRelationManager extends RelationManager
                                 ['record' => $record],
                             ),
                         ),
-                    EditAction::make(),
-                    DeleteAction::make(),
+                    EditAction::make()
+                        ->databaseTransaction(),
+                    DeleteAction::make()
+                        ->databaseTransaction(),
                 ]),
             ])
             ->defaultSort('created_at', 'desc');

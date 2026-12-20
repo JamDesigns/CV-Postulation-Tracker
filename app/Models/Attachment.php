@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Enums\AttachmentCategory;
 use App\Enums\AttachmentDirection;
+use App\Models\Concerns\HasTransactionalPersistence;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -12,6 +13,8 @@ use Illuminate\Validation\ValidationException;
 
 class Attachment extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'job_application_id',
         'technical_assessment_id',
@@ -77,7 +80,7 @@ class Attachment extends Model
                 return;
             }
 
-            Storage::disk('local')->delete($previousPath);
+            $attachment->deleteFileAfterCommit($previousPath);
         });
 
         static::deleted(function (Attachment $attachment): void {
@@ -85,7 +88,22 @@ class Attachment extends Model
                 return;
             }
 
-            Storage::disk('local')->delete($attachment->file_path);
+            $attachment->deleteFileAfterCommit($attachment->file_path);
+        });
+    }
+
+    private function deleteFileAfterCommit(string $path): void
+    {
+        $this->getConnection()->afterCommit(function () use ($path): void {
+            $isStillReferenced = $this->newQuery()
+                ->where('file_path', $path)
+                ->exists();
+
+            if ($isStillReferenced) {
+                return;
+            }
+
+            Storage::disk('local')->delete($path);
         });
     }
 

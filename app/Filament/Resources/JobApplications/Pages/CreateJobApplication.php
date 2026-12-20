@@ -8,4 +8,6 @@ use Filament\Resources\Pages\CreateRecord;
 class CreateJobApplication extends CreateRecord
 {
     protected static string $resource = JobApplicationResource::class;
+
+    protected ?bool $hasDatabaseTransactions = true;
 }

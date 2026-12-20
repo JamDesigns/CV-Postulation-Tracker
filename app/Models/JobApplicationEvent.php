@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
 use App\Enums\JobApplicationEventType;
+use App\Models\Concerns\HasTransactionalPersistence;
 use App\Services\ApplicationTimelineService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -12,6 +13,8 @@ use Illuminate\Validation\ValidationException;
 
 class JobApplicationEvent extends Model
 {
+    use HasTransactionalPersistence;
+
     protected $fillable = [
         'job_application_id',
         'interview_id',
