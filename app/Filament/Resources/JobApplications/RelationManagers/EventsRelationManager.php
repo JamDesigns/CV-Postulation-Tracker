@@ -125,15 +125,14 @@ class EventsRelationManager extends RelationManager
                         fn (Get $get): bool => self::supportsCommunicationChannel($get('type')),
                     )
                     ->required(
-                        fn (Get $get): bool => in_array(
-                            self::eventTypeValue($get('type')),
-                            [
-                                JobApplicationEventType::CommunicationSent->value,
-                                JobApplicationEventType::CommunicationReceived->value,
-                            ],
-                            true,
+                        fn (Get $get, ?JobApplicationEvent $record): bool => self::requiresCommunicationChannel(
+                            $get('type'),
+                            $record,
                         ),
-                    ),
+                    )
+                    ->validationMessages([
+                        'required' => __('job-application-events.validation.communication_channel_required'),
+                    ]),
 
                 Select::make('contact_id')
                     ->label(__('contacts.model_label'))
@@ -318,27 +317,41 @@ class EventsRelationManager extends RelationManager
     private static function supportsCommunicationChannel(
         JobApplicationEventType|string|null $type,
     ): bool {
-        return in_array(
-            self::eventTypeValue($type),
-            [
-                JobApplicationEventType::CommunicationSent->value,
-                JobApplicationEventType::CommunicationReceived->value,
-                JobApplicationEventType::InquirySent->value,
-                JobApplicationEventType::ResponseReceived->value,
-                JobApplicationEventType::TechnicalTest->value,
-                JobApplicationEventType::FollowUpSent->value,
-            ],
-            true,
-        );
+        return self::resolveEventType($type)?->supportsCommunicationChannel()
+            ?? false;
     }
 
-    private static function eventTypeValue(
+    private static function requiresCommunicationChannel(
         JobApplicationEventType|string|null $type,
-    ): ?string {
-        if ($type instanceof JobApplicationEventType) {
-            return $type->value;
+        ?JobApplicationEvent $record,
+    ): bool {
+        $eventType = self::resolveEventType($type);
+
+        if (! $eventType?->requiresCommunicationChannel()) {
+            return false;
         }
 
-        return filled($type) ? $type : null;
+        if (
+            $record !== null
+            && $record->exists
+            && $record->type === $eventType
+            && $record->communication_channel === null
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function resolveEventType(
+        JobApplicationEventType|string|null $type,
+    ): ?JobApplicationEventType {
+        if ($type instanceof JobApplicationEventType) {
+            return $type;
+        }
+
+        return filled($type)
+            ? JobApplicationEventType::tryFrom($type)
+            : null;
     }
 }

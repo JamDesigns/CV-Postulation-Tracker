@@ -41,6 +41,24 @@ enum JobApplicationEventType: string
         };
     }
 
+    public function supportsCommunicationChannel(): bool
+    {
+        return $this->requiresCommunicationChannel()
+            || $this === self::TechnicalTest;
+    }
+
+    public function requiresCommunicationChannel(): bool
+    {
+        return match ($this) {
+            self::CommunicationSent,
+            self::CommunicationReceived,
+            self::InquirySent,
+            self::ResponseReceived,
+            self::FollowUpSent => true,
+            default => false,
+        };
+    }
+
     public static function options(): array
     {
         return collect(self::cases())

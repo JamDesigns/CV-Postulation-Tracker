@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\CommunicationChannel;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Filament\Pages\JobSearchStatistics;
@@ -89,6 +90,7 @@ test('it calculates statistics for applications sent in the selected period', fu
 
     $interviewApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-09-04 09:00:00',
         'title' => 'Response received',
     ]);
@@ -106,6 +108,7 @@ test('it calculates statistics for applications sent in the selected period', fu
 
     $technicalTestApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-09-05 09:00:00',
         'title' => 'Response received',
     ]);
@@ -118,6 +121,7 @@ test('it calculates statistics for applications sent in the selected period', fu
 
     $rejectedApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-09-06 09:00:00',
         'title' => 'Response received',
     ]);
@@ -130,6 +134,7 @@ test('it calculates statistics for applications sent in the selected period', fu
 
     $hiredApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-09-07 09:00:00',
         'title' => 'Response received',
     ]);

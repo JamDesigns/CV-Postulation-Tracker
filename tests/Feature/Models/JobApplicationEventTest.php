@@ -111,6 +111,7 @@ test('it does not synchronize the application when an historical event is edited
 
     $event = $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -202,6 +203,7 @@ test('it does not synchronize the application when an older historical event is 
 
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-20 10:00:00',
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -242,6 +244,7 @@ test('it derives the previous status chronologically for an historical event', f
 
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-20 10:00:00',
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -267,6 +270,7 @@ test('it preserves an explicit previous status for an historical event', functio
 
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-20 10:00:00',
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -305,6 +309,7 @@ test('it does not synchronize the application when a newer interview exists', fu
 
     $historicalEvent = $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-10 10:00:00',
         'title' => 'Historical response',
         'status_to' => ApplicationStatus::Responded,
@@ -559,6 +564,7 @@ test('it rejects creating an event with a legacy destination status', function (
 
     expect(fn () => $application->events()->create([
         'type' => JobApplicationEventType::FollowUpSent,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Invalid legacy destination',
         'status_to' => ApplicationStatus::FollowUpSent,
@@ -579,6 +585,7 @@ test('it rejects changing an event destination to a legacy status', function () 
 
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -606,6 +613,7 @@ test('it allows editing a historical event without changing its legacy destinati
 
     $event = $application->events()->make([
         'type' => JobApplicationEventType::FollowUpSent,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Historical follow-up',
         'status_from' => ApplicationStatus::Sent,
@@ -640,6 +648,7 @@ test('it allows an event to reference a legacy source status', function () {
 
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Response received',
         'status_from' => ApplicationStatus::FollowUpSent,
@@ -698,6 +707,7 @@ test('it returns a translated validation error for a legacy event destination', 
 
         expect(fn () => $application->events()->create([
             'type' => JobApplicationEventType::FollowUpSent,
+            'communication_channel' => CommunicationChannel::Email,
             'occurred_at' => now(),
             'title' => 'Invalid legacy destination',
             'status_to' => ApplicationStatus::FollowUpSent,
@@ -727,6 +737,7 @@ test('it does not synchronize the application when a newer assessment reception 
 
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-15 10:00:00',
         'title' => 'Historical response',
         'status_to' => ApplicationStatus::Responded,
@@ -914,6 +925,7 @@ test('it preserves the next action when a historical event has no destination st
 
     $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-20 10:00:00',
         'title' => 'Recruiter response',
         'status_to' => ApplicationStatus::Responded,
@@ -922,6 +934,7 @@ test('it preserves the next action when a historical event has no destination st
 
     $event = $application->events()->create([
         'type' => JobApplicationEventType::FollowUpSent,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => '2026-08-15 10:00:00',
         'title' => 'Historical follow up',
         'next_action_at' => '2026-08-18',
@@ -1235,6 +1248,7 @@ test('it rolls back event creation when application synchronization fails', func
 
     expect(fn () => $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -1273,6 +1287,7 @@ test('it rolls back event creation when application persistence is cancelled', f
 
     expect(fn () => $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
+        'communication_channel' => CommunicationChannel::Email,
         'occurred_at' => now(),
         'title' => 'Response received',
         'status_to' => ApplicationStatus::Responded,
@@ -1287,3 +1302,332 @@ test('it rolls back event creation when application persistence is cancelled', f
         ->and($application->events()->count('*'))
         ->toBe(0);
 });
+
+test('it requires a communication channel when creating a communication event', function (
+    JobApplicationEventType $type,
+) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Required Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    expect(fn () => $application->events()->create([
+        'type' => $type,
+        'occurred_at' => now(),
+        'title' => 'Communication event',
+    ]))->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.communication_channel_required'),
+    );
+
+    expect($application->events()->count('*'))
+        ->toBe(0)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    JobApplicationEventType::CommunicationSent,
+    JobApplicationEventType::CommunicationReceived,
+    JobApplicationEventType::InquirySent,
+    JobApplicationEventType::ResponseReceived,
+    JobApplicationEventType::FollowUpSent,
+]);
+
+test('it persists every supported communication channel', function (
+    CommunicationChannel $channel,
+) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Supported Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => $channel,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    expect($event->refresh()->communication_channel)
+        ->toBe($channel)
+        ->and($event->getRawOriginal('communication_channel'))
+        ->toBe($channel->value);
+})->with(CommunicationChannel::cases());
+
+test('it allows a technical test event without a communication channel', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Optional Technical Test Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::TechnicalTest,
+        'occurred_at' => now(),
+        'title' => 'Technical test',
+    ]);
+
+    expect($event->refresh()->communication_channel)
+        ->toBeNull();
+});
+
+test('it allows a technical test event with a communication channel', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Technical Test Communication Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::TechnicalTest,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Technical test',
+    ]);
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Email);
+});
+
+test('it clears unsupported communication channels when creating events', function (
+    JobApplicationEventType $type,
+) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Unsupported Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => $type,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Application event',
+    ]);
+
+    expect($event->refresh()->communication_channel)
+        ->toBeNull()
+        ->and($event->getRawOriginal('communication_channel'))
+        ->toBeNull();
+})->with([
+    JobApplicationEventType::ManualNote,
+    JobApplicationEventType::StatusChanged,
+    JobApplicationEventType::ApplicationSent,
+    JobApplicationEventType::InterviewScheduled,
+    JobApplicationEventType::InterviewCompleted,
+    JobApplicationEventType::Paused,
+    JobApplicationEventType::Rejected,
+    JobApplicationEventType::Reopened,
+    JobApplicationEventType::Hired,
+]);
+
+test('it clears the communication channel when changing to an unsupported event type', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Changed Event Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    $event->forceFill([
+        'type' => JobApplicationEventType::ManualNote,
+    ])->save();
+
+    expect($event->refresh()->type)
+        ->toBe(JobApplicationEventType::ManualNote)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it requires a communication channel when changing to a communication event type', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Changed Communication Type Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Manual note',
+    ]);
+
+    expect(fn () => $event->forceFill([
+        'type' => JobApplicationEventType::CommunicationReceived,
+    ])->save())->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.communication_channel_required'),
+    );
+
+    expect($event->refresh()->type)
+        ->toBe(JobApplicationEventType::ManualNote)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it prevents removing a required communication channel', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Removed Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    expect(fn () => $event->forceFill([
+        'communication_channel' => null,
+    ])->save())->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.communication_channel_required'),
+    );
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Email);
+});
+
+test('it allows updating an existing communication channel', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Updated Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    $event->forceFill([
+        'communication_channel' => CommunicationChannel::Whatsapp,
+    ])->save();
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Whatsapp);
+});
+
+test('it preserves historical communication events without a channel when editing their details', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Communication Channel Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->make([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'occurred_at' => now(),
+        'title' => 'Historical communication',
+    ]);
+
+    $event->saveQuietly();
+
+    $event->forceFill([
+        'title' => 'Updated historical communication',
+        'body' => 'Additional historical details.',
+    ])->save();
+
+    expect($event->refresh()->communication_channel)
+        ->toBeNull()
+        ->and($event->title)
+        ->toBe('Updated historical communication')
+        ->and($event->body)
+        ->toBe('Additional historical details.');
+});
+
+test('it allows adding a channel to a historical communication event', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Channel Recovery Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->make([
+        'type' => JobApplicationEventType::ResponseReceived,
+        'occurred_at' => now(),
+        'title' => 'Historical response',
+    ]);
+
+    $event->saveQuietly();
+
+    $event->forceFill([
+        'communication_channel' => CommunicationChannel::Linkedin,
+    ])->save();
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Linkedin);
+});
+
+test('it requires a channel when changing the type of a historical communication event', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Communication Type Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Sent,
+    ]);
+
+    $event = $application->events()->make([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'occurred_at' => now(),
+        'title' => 'Historical communication',
+    ]);
+
+    $event->saveQuietly();
+
+    expect(fn () => $event->forceFill([
+        'type' => JobApplicationEventType::ResponseReceived,
+    ])->save())->toThrow(
+        ValidationException::class,
+        __('job-application-events.validation.communication_channel_required'),
+    );
+
+    expect($event->refresh()->type)
+        ->toBe(JobApplicationEventType::CommunicationReceived)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it provides a translated validation message for a missing communication channel', function (
+    string $locale,
+) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $application = JobApplication::query()->create([
+            'company_id' => companyId('Translated Communication Channel Company'),
+            'job_title' => 'Backend Developer',
+            'status' => ApplicationStatus::Sent,
+        ]);
+
+        $message = __('job-application-events.validation.communication_channel_required');
+
+        expect($message)
+            ->not->toBe('job-application-events.validation.communication_channel_required');
+
+        expect(fn () => $application->events()->create([
+            'type' => JobApplicationEventType::CommunicationReceived,
+            'occurred_at' => now(),
+            'title' => 'Communication received',
+        ]))->toThrow(
+            ValidationException::class,
+            $message,
+        );
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with(require __DIR__.'/../../../config/locales.php');

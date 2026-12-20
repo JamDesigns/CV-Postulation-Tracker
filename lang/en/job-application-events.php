@@ -50,6 +50,7 @@ return [
         'occurred_at_min_date' => 'The event date cannot be earlier than the application creation date.',
         'legacy_status_not_allowed' => 'A legacy status cannot be assigned as the destination status of an event.',
         'interview_not_attached_to_application' => 'The selected interview does not belong to this application.',
+        'communication_channel_required' => 'The communication channel is required for this event type.',
     ],
 
     'empty' => 'There are no events registered yet.',

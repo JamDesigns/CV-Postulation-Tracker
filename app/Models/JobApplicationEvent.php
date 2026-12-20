@@ -44,6 +44,8 @@ class JobApplicationEvent extends Model
     protected static function booted(): void
     {
         static::saving(function (JobApplicationEvent $event): void {
+            $event->validateCommunicationChannel();
+
             if (
                 $event->status_to === ApplicationStatus::FollowUpSent
                 && (
@@ -188,6 +190,38 @@ class JobApplicationEvent extends Model
 
             $jobApplication->forceFill($attributes)->save();
         });
+    }
+
+    private function validateCommunicationChannel(): void
+    {
+        $type = $this->type;
+
+        if (! $type instanceof JobApplicationEventType) {
+            return;
+        }
+
+        $shouldValidate = ! $this->exists
+            || $this->isDirty('type')
+            || $this->isDirty('communication_channel');
+
+        if (! $shouldValidate) {
+            return;
+        }
+
+        if (! $type->supportsCommunicationChannel()) {
+            $this->communication_channel = null;
+
+            return;
+        }
+
+        if (
+            $type->requiresCommunicationChannel()
+            && $this->communication_channel === null
+        ) {
+            throw ValidationException::withMessages([
+                'communication_channel' => __('job-application-events.validation.communication_channel_required'),
+            ]);
+        }
     }
 
     public function jobApplication(): BelongsTo
