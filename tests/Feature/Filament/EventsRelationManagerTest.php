@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\CommunicationChannel;
 use App\Enums\InterviewResult;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
@@ -108,6 +109,7 @@ test('it rejects the legacy destination status when creating an event', function
             TestAction::make('create')->table(),
             data: [
                 'type' => JobApplicationEventType::FollowUpSent->value,
+                'communication_channel' => CommunicationChannel::Email->value,
                 'occurred_at' => '2026-12-15 10:00:00',
                 'title' => 'Invalid legacy transition',
                 'status_to' => ApplicationStatus::FollowUpSent->value,
@@ -598,4 +600,408 @@ test('it preserves the recorded previous status when editing an event without ch
         ->toBe('Updated event details without changing its date.')
         ->and($application->fresh()->status)
         ->toBe(ApplicationStatus::Responded);
+});
+
+test('it displays the communication channel according to the event type', function (
+    JobApplicationEventType $type,
+    bool $visible,
+) {
+    $application = createEventRelationManagerApplication();
+
+    $component = Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'type' => $type->value,
+        ]);
+
+    if ($visible) {
+        $component->assertFormFieldIsVisible('communication_channel');
+    } else {
+        $component->assertFormFieldIsHidden('communication_channel');
+    }
+})->with([
+    'manual note' => [JobApplicationEventType::ManualNote, false],
+    'status changed' => [JobApplicationEventType::StatusChanged, false],
+    'application sent' => [JobApplicationEventType::ApplicationSent, false],
+    'communication sent' => [JobApplicationEventType::CommunicationSent, true],
+    'communication received' => [JobApplicationEventType::CommunicationReceived, true],
+    'inquiry sent' => [JobApplicationEventType::InquirySent, true],
+    'response received' => [JobApplicationEventType::ResponseReceived, true],
+    'technical test' => [JobApplicationEventType::TechnicalTest, true],
+    'interview scheduled' => [JobApplicationEventType::InterviewScheduled, false],
+    'interview completed' => [JobApplicationEventType::InterviewCompleted, false],
+    'follow-up sent' => [JobApplicationEventType::FollowUpSent, true],
+    'paused' => [JobApplicationEventType::Paused, false],
+    'rejected' => [JobApplicationEventType::Rejected, false],
+    'reopened' => [JobApplicationEventType::Reopened, false],
+    'hired' => [JobApplicationEventType::Hired, false],
+]);
+
+test('it requires a communication channel when creating a communication event through the form', function (
+    JobApplicationEventType $type,
+) {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'type' => $type->value,
+                'occurred_at' => '2026-12-15 10:00:00',
+                'title' => 'Communication event',
+                'communication_channel' => null,
+            ],
+        )
+        ->assertHasFormErrors([
+            'communication_channel' => 'required',
+        ]);
+
+    expect($application->events()->count('*'))
+        ->toBe(0);
+})->with([
+    JobApplicationEventType::CommunicationSent,
+    JobApplicationEventType::CommunicationReceived,
+    JobApplicationEventType::InquirySent,
+    JobApplicationEventType::ResponseReceived,
+    JobApplicationEventType::FollowUpSent,
+]);
+
+test('it creates communication events with the selected channel', function (
+    JobApplicationEventType $type,
+) {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'type' => $type->value,
+                'occurred_at' => '2026-12-15 10:00:00',
+                'title' => 'Communication event',
+                'communication_channel' => CommunicationChannel::Linkedin->value,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe($type)
+        ->and($event->communication_channel)
+        ->toBe(CommunicationChannel::Linkedin);
+})->with([
+    JobApplicationEventType::CommunicationSent,
+    JobApplicationEventType::CommunicationReceived,
+    JobApplicationEventType::InquirySent,
+    JobApplicationEventType::ResponseReceived,
+    JobApplicationEventType::FollowUpSent,
+]);
+
+test('it creates a technical test event without a communication channel', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'type' => JobApplicationEventType::TechnicalTest->value,
+                'occurred_at' => '2026-12-15 10:00:00',
+                'title' => 'Technical test',
+                'communication_channel' => null,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe(JobApplicationEventType::TechnicalTest)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it creates a technical test event with a communication channel', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'type' => JobApplicationEventType::TechnicalTest->value,
+                'occurred_at' => '2026-12-15 10:00:00',
+                'title' => 'Technical test',
+                'communication_channel' => CommunicationChannel::Email->value,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($application->events()->sole()->communication_channel)
+        ->toBe(CommunicationChannel::Email);
+});
+
+test('it does not assign a default communication channel', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'type' => JobApplicationEventType::CommunicationReceived->value,
+        ])
+        ->assertActionDataSet([
+            'communication_channel' => null,
+        ]);
+});
+
+test('it clears the selected communication channel when changing to an unsupported event type', function () {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'type' => JobApplicationEventType::CommunicationReceived->value,
+        ])
+        ->fillForm([
+            'communication_channel' => CommunicationChannel::Email->value,
+        ])
+        ->fillForm([
+            'type' => JobApplicationEventType::ManualNote->value,
+        ])
+        ->assertFormFieldIsHidden('communication_channel')
+        ->assertActionDataSet([
+            'communication_channel' => null,
+        ])
+        ->fillForm([
+            'title' => 'Manual note',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe(JobApplicationEventType::ManualNote)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it displays the persisted communication channel when editing an event', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('edit')->table($event))
+        ->assertFormFieldIsVisible('communication_channel')
+        ->assertActionDataSet([
+            'communication_channel' => CommunicationChannel::Linkedin->value,
+        ]);
+});
+
+test('it updates the communication channel when editing an event', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'communication_channel' => CommunicationChannel::Whatsapp->value,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Whatsapp);
+});
+
+test('it prevents removing a required communication channel through the edit form', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'communication_channel' => null,
+            ],
+        )
+        ->assertHasFormErrors([
+            'communication_channel' => 'required',
+        ]);
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Email);
+});
+
+test('it allows editing historical communication details without a channel', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = createHistoricalRelationManagerEvent($application);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'body' => 'Updated historical details.',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($event->refresh()->communication_channel)
+        ->toBeNull()
+        ->and($event->body)
+        ->toBe('Updated historical details.');
+});
+
+test('it allows adding a communication channel to a historical event through the edit form', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = createHistoricalRelationManagerEvent($application);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'communication_channel' => CommunicationChannel::Phone->value,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($event->refresh()->communication_channel)
+        ->toBe(CommunicationChannel::Phone)
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::FollowUpSent);
+});
+
+test('it requires a channel when changing a historical communication event type through the edit form', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = createHistoricalRelationManagerEvent(
+        $application,
+        ApplicationStatus::Sent,
+        ApplicationStatus::Responded,
+    );
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'type' => JobApplicationEventType::ResponseReceived->value,
+                'communication_channel' => null,
+            ],
+        )
+        ->assertHasFormErrors([
+            'communication_channel' => 'required',
+        ]);
+
+    expect($event->refresh()->type)
+        ->toBe(JobApplicationEventType::FollowUpSent)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it clears the persisted communication channel when editing an event to an unsupported type', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Email,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('edit')->table($event))
+        ->fillForm([
+            'type' => JobApplicationEventType::ManualNote->value,
+        ])
+        ->assertFormFieldIsHidden('communication_channel')
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    expect($event->refresh()->type)
+        ->toBe(JobApplicationEventType::ManualNote)
+        ->and($event->communication_channel)
+        ->toBeNull();
+});
+
+test('it displays the communication channel in the events table', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => now(),
+        'title' => 'Communication received',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->assertCanSeeTableRecords([$event])
+        ->assertTableColumnFormattedStateSet(
+            'communication_channel',
+            CommunicationChannel::Linkedin->label(),
+            record: $event,
+        );
 });
