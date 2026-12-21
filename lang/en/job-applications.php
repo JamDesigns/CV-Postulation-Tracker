@@ -71,6 +71,8 @@ return [
         'legacy_status_not_allowed' => 'A legacy status cannot be assigned to an application.',
         'follow_up_not_allowed' => 'A follow-up cannot be recorded when the application is in the ":status" status.',
         'stale_follow_up' => 'The follow-up details have changed since you opened the form. Close and reopen it before continuing.',
+        'communication_status_change_not_allowed' => 'This communication cannot change the current application status.',
+        'communication_occurred_at_max_date' => 'The communication date and time cannot be in the future.',
     ],
 
     'actions' => [
@@ -97,8 +99,18 @@ return [
             'status_to' => 'New status',
             'inquiry_message' => 'Inquiry content',
             'communication_direction' => 'Direction',
+            'communication_type' => 'Communication type',
             'communication_channel' => 'Channel',
             'communication_detail' => 'Communication content',
+        ],
+
+        'sections' => [
+            'communication_follow_up' => 'Status and follow-up',
+        ],
+
+        'helpers' => [
+            'communication_occurred_at' => 'If left blank, the registration date and time will be used.',
+            'communication_no_status_change' => 'No status change',
         ],
 
         'next_steps' => [

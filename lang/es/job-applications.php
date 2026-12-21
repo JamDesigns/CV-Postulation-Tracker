@@ -71,6 +71,8 @@ return [
         'legacy_status_not_allowed' => 'No se permite asignar un estado obsoleto a una postulación.',
         'follow_up_not_allowed' => 'No se permite registrar un seguimiento cuando la postulación está en estado «:status».',
         'stale_follow_up' => 'Los datos de seguimiento han cambiado desde que abriste el formulario. Cierra la ventana y vuelve a abrirla antes de continuar.',
+        'communication_status_change_not_allowed' => 'Esta comunicación no permite modificar el estado actual de la postulación.',
+        'communication_occurred_at_max_date' => 'La fecha y hora de la comunicación no pueden ser posteriores al momento actual.',
     ],
 
     'actions' => [
@@ -97,8 +99,18 @@ return [
             'status_to' => 'Nuevo estado',
             'inquiry_message' => 'Contenido de la consulta',
             'communication_direction' => 'Dirección',
+            'communication_type' => 'Tipo de comunicación',
             'communication_channel' => 'Canal',
             'communication_detail' => 'Contenido de la comunicación',
+        ],
+
+        'sections' => [
+            'communication_follow_up' => 'Estado y seguimiento',
+        ],
+
+        'helpers' => [
+            'communication_occurred_at' => 'Si se deja vacío, se utilizarán la fecha y hora del registro.',
+            'communication_no_status_change' => 'Sin cambio de estado',
         ],
 
         'next_steps' => [

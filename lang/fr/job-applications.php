@@ -71,6 +71,8 @@ return [
         'legacy_status_not_allowed' => 'Il est interdit d’attribuer un statut obsolète à une candidature.',
         'follow_up_not_allowed' => 'Il n’est pas possible d’enregistrer une relance lorsque la candidature est au statut « :status ».',
         'stale_follow_up' => 'Les informations de suivi ont changé depuis l’ouverture du formulaire. Fermez-le et rouvrez-le avant de continuer.',
+        'communication_status_change_not_allowed' => 'Cette communication ne permet pas de modifier le statut actuel de la candidature.',
+        'communication_occurred_at_max_date' => 'La date et l’heure de la communication ne peuvent pas être dans le futur.',
     ],
 
     'actions' => [
@@ -97,8 +99,18 @@ return [
             'status_to' => 'Nouveau statut',
             'inquiry_message' => 'Contenu de la demande',
             'communication_direction' => 'Direction',
+            'communication_type' => 'Type de communication',
             'communication_channel' => 'Canal',
             'communication_detail' => 'Contenu de la communication',
+        ],
+
+        'sections' => [
+            'communication_follow_up' => 'Statut et suivi',
+        ],
+
+        'helpers' => [
+            'communication_occurred_at' => 'Si ce champ est laissé vide, la date et l’heure de l’enregistrement seront utilisées.',
+            'communication_no_status_change' => 'Aucun changement de statut',
         ],
 
         'next_steps' => [

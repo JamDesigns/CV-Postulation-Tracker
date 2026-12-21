@@ -16,8 +16,10 @@ use App\Filament\Resources\Contacts\Schemas\ContactForm;
 use App\Models\Contact;
 use App\Models\JobApplication;
 use App\Models\JobApplicationContact;
+use App\Services\ApplicationCommunicationService;
 use App\Services\ApplicationTransitionService;
 use App\Support\CurrencyFormatter;
+use Carbon\Exceptions\InvalidFormatException;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkActionGroup;
@@ -26,6 +28,7 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -33,12 +36,15 @@ use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -240,75 +246,88 @@ class JobApplicationsTable
                         ->color('primary')
                         ->schema(fn (JobApplication $record): array => [
                             Hidden::make('follow_up_snapshot')
-                                ->default(fn (): string => self::followUpSnapshot($record)),
+                                ->default(fn (): string => app(ApplicationCommunicationService::class)->followUpSnapshot($record)),
 
-                            Select::make('communication_direction')
-                                ->label(__('job-applications.quick_actions.fields.communication_direction'))
-                                ->options([
-                                    JobApplicationEventType::CommunicationReceived->value => JobApplicationEventType::CommunicationReceived->label(),
-                                    JobApplicationEventType::CommunicationSent->value => JobApplicationEventType::CommunicationSent->label(),
-                                ])
-                                ->default(JobApplicationEventType::CommunicationReceived->value)
-                                ->autofocus()
-                                ->required(),
+                            Grid::make(2)
+                                ->schema([
+                                    Select::make('communication_type')
+                                        ->label(__('job-applications.quick_actions.fields.communication_type'))
+                                        ->options(fn (): array => app(ApplicationCommunicationService::class)->communicationTypeOptions())
+                                        ->default(JobApplicationEventType::CommunicationReceived->value)
+                                        ->autofocus()
+                                        ->required(),
 
-                            Select::make('communication_channel')
-                                ->label(__('job-applications.quick_actions.fields.communication_channel'))
-                                ->options(CommunicationChannel::options())
-                                ->default(CommunicationChannel::Email->value)
-                                ->required(),
+                                    Select::make('communication_channel')
+                                        ->label(__('job-applications.quick_actions.fields.communication_channel'))
+                                        ->options(CommunicationChannel::options())
+                                        ->required(),
 
-                            Select::make('contact_id')
-                                ->label(__('contacts.model_label'))
-                                ->options(
-                                    fn (): array => $record
-                                        ->contacts()
-                                        ->get()
-                                        ->mapWithKeys(
-                                            fn (Contact $contact): array => [
-                                                $contact->getKey() => $contact->display_name,
-                                            ],
+                                    DateTimePicker::make('occurred_at')
+                                        ->label(__('job-application-events.fields.occurred_at'))
+                                        ->helperText(__('job-applications.quick_actions.helpers.communication_occurred_at'))
+                                        ->seconds(false)
+                                        ->minDate(fn () => $record->created_at?->copy()->startOfDay())
+                                        ->maxDate(fn () => now())
+                                        ->live()
+                                        ->afterStateUpdated(function (Get $get, Set $set) use ($record): void {
+                                            if (! self::canUpdateCommunicationFollowUp($record, $get)) {
+                                                $set('status_to', null);
+                                            }
+                                        }),
+
+                                    Select::make('contact_id')
+                                        ->label(__('contacts.model_label'))
+                                        ->options(
+                                            fn (): array => $record
+                                                ->contacts()
+                                                ->get()
+                                                ->mapWithKeys(
+                                                    fn (Contact $contact): array => [
+                                                        $contact->getKey() => $contact->display_name,
+                                                    ],
+                                                )
+                                                ->all(),
                                         )
-                                        ->all(),
-                                )
-                                ->searchable()
-                                ->nullable()
-                                ->createOptionForm([
-                                    ...ContactForm::components(),
+                                        ->searchable()
+                                        ->nullable()
+                                        ->createOptionForm([
+                                            ...ContactForm::components(),
 
-                                    Section::make(__('contacts.sections.relationship'))
-                                        ->schema([
-                                            Select::make('role')
-                                                ->label(__('contacts.fields.role'))
-                                                ->options(ApplicationContactRole::options()),
+                                            Section::make(__('contacts.sections.relationship'))
+                                                ->schema([
+                                                    Select::make('role')
+                                                        ->label(__('contacts.fields.role'))
+                                                        ->options(ApplicationContactRole::options()),
 
-                                            Select::make('source')
-                                                ->label(__('contacts.fields.source'))
-                                                ->options(ApplicationContactSource::options()),
+                                                    Select::make('source')
+                                                        ->label(__('contacts.fields.source'))
+                                                        ->options(ApplicationContactSource::options()),
 
-                                            Toggle::make('is_primary')
-                                                ->label(__('contacts.fields.is_primary'))
-                                                ->inline(false)
-                                                ->default(false),
+                                                    Toggle::make('is_primary')
+                                                        ->label(__('contacts.fields.is_primary'))
+                                                        ->inline(false)
+                                                        ->default(false),
 
-                                            Textarea::make('context')
-                                                ->label(__('contacts.fields.context'))
-                                                ->rows(3)
-                                                ->extraAttributes([
-                                                    'style' => 'max-height: 7rem; overflow-y: auto;',
+                                                    Textarea::make('context')
+                                                        ->label(__('contacts.fields.context'))
+                                                        ->rows(3)
+                                                        ->extraAttributes([
+                                                            'style' => 'max-height: 7rem; overflow-y: auto;',
+                                                        ])
+                                                        ->autosize()
+                                                        ->columnSpanFull(),
                                                 ])
-                                                ->autosize()
+                                                ->columns(3)
                                                 ->columnSpanFull(),
                                         ])
-                                        ->columns(3)
-                                        ->columnSpanFull(),
+                                        ->createOptionUsing(
+                                            fn (array $data): int => self::createAndAttachContact(
+                                                $record,
+                                                $data,
+                                            ),
+                                        ),
                                 ])
-                                ->createOptionUsing(
-                                    fn (array $data): int => self::createAndAttachContact(
-                                        $record,
-                                        $data,
-                                    ),
-                                ),
+                                ->columnSpanFull(),
 
                             Textarea::make('communication_detail')
                                 ->label(__('job-applications.quick_actions.fields.communication_detail'))
@@ -317,57 +336,40 @@ class JobApplicationsTable
                                 ->extraAttributes([
                                     'style' => 'max-height: 10rem; overflow-y: auto;',
                                 ])
-                                ->autosize(),
+                                ->autosize()
+                                ->columnSpanFull(),
 
-                            Textarea::make('next_step')
-                                ->label(__('job-applications.quick_actions.fields.next_step'))
-                                ->default(fn (): ?string => $record->next_step)
-                                ->rows(3)
-                                ->extraAttributes([
-                                    'style' => 'max-height: 7rem; overflow-y: auto;',
+                            Section::make(__('job-applications.quick_actions.sections.communication_follow_up'))
+                                ->schema([
+                                    Select::make('status_to')
+                                        ->label(__('job-applications.quick_actions.fields.status_to'))
+                                        ->placeholder(__('job-applications.quick_actions.helpers.communication_no_status_change'))
+                                        ->options(fn (): array => app(ApplicationTransitionService::class)->communicationTransitionOptions($record->status))
+                                        ->visible(fn (): bool => app(ApplicationTransitionService::class)->communicationTransitionOptions($record->status) !== [])
+                                        ->nullable(),
+
+                                    Textarea::make('next_step')
+                                        ->label(__('job-applications.quick_actions.fields.next_step'))
+                                        ->default(fn (): ?string => $record->next_step)
+                                        ->rows(3)
+                                        ->extraAttributes([
+                                            'style' => 'max-height: 7rem; overflow-y: auto;',
+                                        ])
+                                        ->autosize(),
+
+                                    DatePicker::make('next_action_at')
+                                        ->label(__('job-applications.quick_actions.fields.next_action_at'))
+                                        ->default(fn (): ?string => $record->next_action_at?->toDateString()),
                                 ])
-                                ->autosize(),
-
-                            DatePicker::make('next_action_at')
-                                ->label(__('job-applications.quick_actions.fields.next_action_at'))
-                                ->default(fn (): ?string => $record->next_action_at?->toDateString()),
+                                ->visible(fn (Get $get): bool => self::canUpdateCommunicationFollowUp($record, $get))
+                                ->columnSpanFull(),
                         ])
                         ->modalSubmitAction(
                             fn (Action $action): Action => $action->color('primary'),
                         )
                         ->action(function (JobApplication $record, array $data): void {
                             try {
-                                $record->refresh();
-
-                                if (($data['follow_up_snapshot'] ?? null) !== self::followUpSnapshot($record)) {
-                                    throw ValidationException::withMessages([
-                                        'next_step' => __('job-applications.validation.stale_follow_up'),
-                                    ]);
-                                }
-
-                                $type = JobApplicationEventType::from($data['communication_direction']);
-                                $channel = CommunicationChannel::from($data['communication_channel']);
-                                $contactId = $data['contact_id'] ?? null;
-                                $nextStep = trim((string) ($data['next_step'] ?? ''));
-                                $nextActionAt = $data['next_action_at'] ?? null;
-
-                                $record->forceFill([
-                                    'next_step' => $nextStep !== '' ? $nextStep : null,
-                                    'next_action_at' => $nextActionAt,
-                                ])->save();
-
-                                self::createApplicationEvent(
-                                    $record,
-                                    $type,
-                                    $type->label(),
-                                    trim((string) $data['communication_detail']),
-                                    $record->status,
-                                    null,
-                                    $nextActionAt,
-                                    $contactId,
-                                    false,
-                                    $channel,
-                                );
+                                app(ApplicationCommunicationService::class)->register($record, $data);
                             } catch (ValidationException $exception) {
                                 self::notifyValidationFailure($exception);
 
@@ -576,155 +578,6 @@ class JobApplicationsTable
                                     self::eventBody($message, $notes),
                                     $previousStatus,
                                     ApplicationStatus::TechnicalTest,
-                                    $nextActionAt,
-                                    $contactId,
-                                    false,
-                                    $communicationChannel,
-                                );
-                            } catch (ValidationException $exception) {
-                                self::notifyValidationFailure($exception);
-
-                                throw $exception;
-                            }
-                        }),
-
-                    Action::make('markFollowUpSent')
-                        ->databaseTransaction()
-                        ->label(__('job-applications.actions.mark_follow_up_sent'))
-                        ->icon(Heroicon::PaperAirplane)
-                        ->color('warning')
-                        ->schema(fn (JobApplication $record): array => [
-                            Grid::make(2)
-                                ->schema([
-                                    Select::make('contact_id')
-                                        ->label(__('contacts.model_label'))
-                                        ->options(
-                                            fn (): array => $record
-                                                ->contacts()
-                                                ->get()
-                                                ->mapWithKeys(
-                                                    fn (Contact $contact): array => [
-                                                        $contact->getKey() => $contact->display_name,
-                                                    ],
-                                                )
-                                                ->all(),
-                                        )
-                                        ->default(
-                                            fn (): ?int => self::primaryContactId($record),
-                                        )
-                                        ->searchable()
-                                        ->nullable()
-                                        ->createOptionForm([
-                                            ...ContactForm::components(),
-
-                                            Section::make(__('contacts.sections.relationship'))
-                                                ->schema([
-                                                    Select::make('role')
-                                                        ->label(__('contacts.fields.role'))
-                                                        ->options(ApplicationContactRole::options()),
-
-                                                    Select::make('source')
-                                                        ->label(__('contacts.fields.source'))
-                                                        ->options(ApplicationContactSource::options()),
-
-                                                    Toggle::make('is_primary')
-                                                        ->label(__('contacts.fields.is_primary'))
-                                                        ->inline(false)
-                                                        ->default(false),
-
-                                                    Textarea::make('context')
-                                                        ->label(__('contacts.fields.context'))
-                                                        ->rows(3)
-                                                        ->extraAttributes([
-                                                            'style' => 'max-height: 7rem; overflow-y: auto;',
-                                                        ])
-                                                        ->autosize()
-                                                        ->columnSpanFull(),
-                                                ])
-                                                ->columns(3)
-                                                ->columnSpanFull(),
-                                        ])
-                                        ->createOptionUsing(
-                                            fn (array $data): int => self::createAndAttachContact(
-                                                $record,
-                                                $data,
-                                            ),
-                                        ),
-
-                                    Select::make('communication_channel')
-                                        ->label(__('job-applications.quick_actions.fields.communication_channel'))
-                                        ->options(CommunicationChannel::options())
-                                        ->required(),
-                                ])
-                                ->columnSpanFull(),
-
-                            Textarea::make('communication_detail')
-                                ->label(__('job-applications.quick_actions.fields.communication_detail'))
-                                ->required()
-                                ->rows(5)
-                                ->extraAttributes([
-                                    'style' => 'max-height: 10rem; overflow-y: auto;',
-                                ])
-                                ->autosize()
-                                ->columnSpanFull(),
-
-                            Textarea::make('next_step')
-                                ->label(__('job-applications.quick_actions.fields.next_step'))
-                                ->default(fn (): string => __(
-                                    'job-applications.quick_actions.next_steps.wait_after_follow_up',
-                                    [],
-                                    app()->getLocale(),
-                                ))
-                                ->required()
-                                ->rows(3)
-                                ->extraAttributes([
-                                    'style' => 'max-height: 7rem; overflow-y: auto;',
-                                ])
-                                ->autosize(),
-
-                            DatePicker::make('next_action_at')
-                                ->label(__('job-applications.quick_actions.fields.next_action_at'))
-                                ->default(today()->addDays(7)),
-                        ])
-                        ->visible(fn (JobApplication $record): bool => app(ApplicationTransitionService::class)
-                            ->canMarkFollowUpSent($record->status)
-                        )
-                        ->modalSubmitAction(
-                            fn (Action $action): Action => $action->color('primary'),
-                        )
-                        ->action(function (JobApplication $record, array $data): void {
-                            try {
-                                $record->refresh();
-
-                                $previousStatus = $record->status;
-                                app(ApplicationTransitionService::class)
-                                    ->ensureCanMarkFollowUpSent($previousStatus);
-                                $locale = app()->getLocale();
-
-                                $message = trim((string) $data['communication_detail']);
-                                $nextStep = trim((string) $data['next_step']);
-                                $nextActionAt = $data['next_action_at'] ?? null;
-                                $contactId = $data['contact_id'] ?? null;
-                                $communicationChannel = CommunicationChannel::from(
-                                    $data['communication_channel'],
-                                );
-
-                                $record->forceFill([
-                                    'next_step' => $nextStep,
-                                    'next_action_at' => $nextActionAt,
-                                ])->save();
-
-                                self::createApplicationEvent(
-                                    $record,
-                                    JobApplicationEventType::FollowUpSent,
-                                    __(
-                                        'job-application-events.types.follow_up_sent',
-                                        [],
-                                        $locale,
-                                    ),
-                                    $message,
-                                    $previousStatus,
-                                    null,
                                     $nextActionAt,
                                     $contactId,
                                     false,
@@ -1124,13 +977,22 @@ class JobApplicationsTable
         $event->saveQuietly();
     }
 
-    private static function followUpSnapshot(JobApplication $record): string
-    {
-        return hash('sha256', serialize([
-            $record->status->value,
-            $record->next_step,
-            $record->next_action_at?->toDateString(),
-        ]));
+    private static function canUpdateCommunicationFollowUp(
+        JobApplication $record,
+        Get $get,
+    ): bool {
+        $value = $get('occurred_at');
+
+        try {
+            $occurredAt = filled($value) ? Carbon::parse($value) : now();
+        } catch (InvalidFormatException) {
+            return false;
+        }
+
+        return app(ApplicationCommunicationService::class)->canUpdateFollowUp(
+            $record,
+            $occurredAt,
+        );
     }
 
     private static function primaryContactId(JobApplication $record): ?int

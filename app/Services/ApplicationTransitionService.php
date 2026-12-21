@@ -116,6 +116,67 @@ class ApplicationTransitionService
         ]);
     }
 
+    public function canTransitionFromCommunication(
+        ApplicationStatus $from,
+        ApplicationStatus $to,
+    ): bool {
+        if (in_array($from, [
+            ApplicationStatus::Paused,
+            ApplicationStatus::Rejected,
+            ApplicationStatus::Hired,
+            ApplicationStatus::FollowUpSent,
+        ], true)) {
+            return false;
+        }
+
+        return in_array($to, [
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ], true)
+            && $this->canTransition($from, $to);
+    }
+
+    public function communicationTransitionOptions(
+        ApplicationStatus $from,
+    ): array {
+        return collect($this->allowedTransitions($from))
+            ->filter(
+                fn (ApplicationStatus $to): bool => $this->canTransitionFromCommunication($from, $to),
+            )
+            ->mapWithKeys(fn (ApplicationStatus $to): array => [
+                $to->value => $to->label(),
+            ])
+            ->all();
+    }
+
+    public function ensureCanTransitionFromCommunication(
+        ApplicationStatus $from,
+        ApplicationStatus $to,
+    ): void {
+        if ($this->canTransitionFromCommunication($from, $to)) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'status_to' => __('job-applications.validation.invalid_status_transition', [
+                'from' => $from->label(),
+                'to' => $to->label(),
+            ]),
+        ]);
+    }
+
+    public function canUpdateCommunicationFollowUp(
+        ApplicationStatus $status,
+    ): bool {
+        return ! in_array($status, [
+            ApplicationStatus::Rejected,
+            ApplicationStatus::Hired,
+            ApplicationStatus::FollowUpSent,
+        ], true);
+    }
+
     public function canMarkAsSent(ApplicationStatus $from): bool
     {
         return $from === ApplicationStatus::Pending
