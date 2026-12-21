@@ -20,10 +20,15 @@ class ApplicationTimelineService
         JobApplication $application,
         CarbonInterface $referenceAt,
         ?Model $excludedRecord = null,
+        ?CarbonInterface $untilAt = null,
     ): bool {
         return $this->activities($application, $excludedRecord)
             ->contains(
-                fn (array $activity): bool => $activity['date']->gt($referenceAt),
+                fn (array $activity): bool => $activity['date']->gt($referenceAt)
+                    && (
+                        $untilAt === null
+                        || $activity['date']->lte($untilAt)
+                    ),
             );
     }
 

@@ -595,3 +595,250 @@ test('follow up validation returns the correct field and translated message', fu
     ApplicationStatus::Hired,
     ApplicationStatus::FollowUpSent,
 ])->with(require __DIR__.'/../../../config/locales.php');
+
+dataset('communication status transitions', [
+    'pending' => [
+        ApplicationStatus::Pending,
+        [
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+        ],
+        true,
+    ],
+
+    'sent' => [
+        ApplicationStatus::Sent,
+        [
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ],
+        true,
+    ],
+
+    'responded' => [
+        ApplicationStatus::Responded,
+        [
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ],
+        true,
+    ],
+
+    'interview' => [
+        ApplicationStatus::Interview,
+        [
+            ApplicationStatus::Responded,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ],
+        true,
+    ],
+
+    'technical test' => [
+        ApplicationStatus::TechnicalTest,
+        [
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::WaitingFeedback,
+        ],
+        true,
+    ],
+
+    'waiting feedback' => [
+        ApplicationStatus::WaitingFeedback,
+        [
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+        ],
+        true,
+    ],
+
+    'paused' => [
+        ApplicationStatus::Paused,
+        [],
+        true,
+    ],
+
+    'rejected' => [
+        ApplicationStatus::Rejected,
+        [],
+        false,
+    ],
+
+    'hired' => [
+        ApplicationStatus::Hired,
+        [],
+        false,
+    ],
+
+    'legacy follow up sent' => [
+        ApplicationStatus::FollowUpSent,
+        [],
+        false,
+    ],
+]);
+
+test('communication transitions respect every source and destination status', function (
+    ApplicationStatus $from,
+    array $expectedDestinations,
+    bool $canUpdateFollowUp,
+) {
+    $service = new ApplicationTransitionService;
+
+    foreach (ApplicationStatus::cases() as $to) {
+        expect($service->canTransitionFromCommunication($from, $to))
+            ->toBe(in_array($to, $expectedDestinations, true));
+    }
+})->with('communication status transitions');
+
+test('communication transition options contain only allowed translated destinations', function (
+    ApplicationStatus $from,
+    array $expectedDestinations,
+    bool $canUpdateFollowUp,
+    string $locale,
+) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $service = new ApplicationTransitionService;
+
+        $expectedOptions = [];
+
+        foreach ($expectedDestinations as $status) {
+            $expectedOptions[$status->value] = $status->label();
+        }
+
+        expect($service->communicationTransitionOptions($from))
+            ->toBe($expectedOptions);
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with('communication status transitions')
+    ->with(require __DIR__.'/../../../config/locales.php');
+
+test('ensure can transition from communication enforces every destination restriction', function (
+    ApplicationStatus $from,
+    array $expectedDestinations,
+    bool $canUpdateFollowUp,
+    ApplicationStatus $to,
+) {
+    $service = new ApplicationTransitionService;
+
+    if (in_array($to, $expectedDestinations, true)) {
+        expect(fn () => $service->ensureCanTransitionFromCommunication($from, $to))
+            ->not->toThrow(ValidationException::class);
+
+        return;
+    }
+
+    expect(fn () => $service->ensureCanTransitionFromCommunication($from, $to))
+        ->toThrow(ValidationException::class);
+})->with('communication status transitions')
+    ->with(ApplicationStatus::cases());
+
+test('communication follow up updates respect application status restrictions', function (
+    ApplicationStatus $from,
+    array $expectedDestinations,
+    bool $canUpdateFollowUp,
+) {
+    $service = new ApplicationTransitionService;
+
+    expect($service->canUpdateCommunicationFollowUp($from))
+        ->toBe($canUpdateFollowUp);
+})->with('communication status transitions');
+
+dataset('forbidden communication transitions', [
+    'initial sending requires its dedicated action' => [
+        ApplicationStatus::Pending,
+        ApplicationStatus::Sent,
+    ],
+
+    'pausing requires its dedicated action' => [
+        ApplicationStatus::Sent,
+        ApplicationStatus::Paused,
+    ],
+
+    'rejection requires its dedicated action' => [
+        ApplicationStatus::Responded,
+        ApplicationStatus::Rejected,
+    ],
+
+    'hiring requires its dedicated action' => [
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::Hired,
+    ],
+
+    'paused application requires reopening' => [
+        ApplicationStatus::Paused,
+        ApplicationStatus::Responded,
+    ],
+
+    'rejected application requires reopening' => [
+        ApplicationStatus::Rejected,
+        ApplicationStatus::Responded,
+    ],
+
+    'hired application cannot transition' => [
+        ApplicationStatus::Hired,
+        ApplicationStatus::Responded,
+    ],
+
+    'legacy destination is forbidden' => [
+        ApplicationStatus::Sent,
+        ApplicationStatus::FollowUpSent,
+    ],
+
+    'legacy source is forbidden' => [
+        ApplicationStatus::FollowUpSent,
+        ApplicationStatus::Responded,
+    ],
+
+    'unchanged status is not a transition' => [
+        ApplicationStatus::Sent,
+        ApplicationStatus::Sent,
+    ],
+]);
+
+test('communication transition validation returns the correct field and translated message', function (
+    ApplicationStatus $from,
+    ApplicationStatus $to,
+    string $locale,
+) {
+    $originalLocale = app()->getLocale();
+
+    try {
+        app()->setLocale($locale);
+
+        $service = new ApplicationTransitionService;
+
+        $translationKey = 'job-applications.validation.invalid_status_transition';
+
+        expect(app('translator')->hasForLocale($translationKey, $locale))
+            ->toBeTrue();
+
+        $expectedMessage = __($translationKey, [
+            'from' => $from->label(),
+            'to' => $to->label(),
+        ]);
+
+        try {
+            $service->ensureCanTransitionFromCommunication($from, $to);
+
+            $this->fail('Expected a validation exception.');
+        } catch (ValidationException $exception) {
+            expect($exception->errors())->toBe([
+                'status_to' => [$expectedMessage],
+            ]);
+        }
+    } finally {
+        app()->setLocale($originalLocale);
+    }
+})->with('forbidden communication transitions')
+    ->with(require __DIR__.'/../../../config/locales.php');

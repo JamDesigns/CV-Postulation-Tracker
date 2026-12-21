@@ -68,7 +68,7 @@ test('register communication creates a received communication without changing a
         ->callAction(
             TestAction::make('registerCommunication')->table($application),
             data: [
-                'communication_direction' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
                 'communication_channel' => CommunicationChannel::Email->value,
                 'communication_detail' => 'We have received your message and will review it shortly.',
                 'next_step' => 'Wait for the recruiter response',
@@ -158,7 +158,7 @@ test('mark as technical test stores communication details and changes applicatio
         ->toBe(ApplicationStatus::TechnicalTest);
 });
 
-test('mark follow up sent stores communication details without changing application status', function (
+test('register communication stores follow up details without changing application status', function (
     ApplicationStatus $status,
 ) {
     $application = createQuickActionApplication(
@@ -175,8 +175,9 @@ test('mark follow up sent stores communication details without changing applicat
 
     Livewire::test(ListJobApplications::class)
         ->callAction(
-            TestAction::make('markFollowUpSent')->table($application),
+            TestAction::make('registerCommunication')->table($application),
             data: [
+                'communication_type' => JobApplicationEventType::FollowUpSent->value,
                 'contact_id' => $contact->id,
                 'communication_channel' => CommunicationChannel::Linkedin->value,
                 'communication_detail' => 'Hello, I wanted to follow up on the status of the selection process.',
@@ -224,25 +225,22 @@ test('mark follow up sent stores communication details without changing applicat
     ApplicationStatus::WaitingFeedback,
 ]);
 
-test('mark follow up sent is hidden for unsupported application statuses', function (
+test('unified communication action is available for every application status', function (
     ApplicationStatus $status,
 ) {
     $application = createQuickActionApplication(
-        'Unsupported Follow Up Company',
+        'Communication Visibility Company',
         $status,
     );
 
     Livewire::test(ListJobApplications::class)
-        ->assertActionHidden(
+        ->assertActionVisible(
+            TestAction::make('registerCommunication')->table($application),
+        )
+        ->assertActionDoesNotExist(
             TestAction::make('markFollowUpSent')->table($application),
         );
-})->with([
-    ApplicationStatus::Pending,
-    ApplicationStatus::FollowUpSent,
-    ApplicationStatus::Paused,
-    ApplicationStatus::Rejected,
-    ApplicationStatus::Hired,
-]);
+})->with(ApplicationStatus::cases());
 
 dataset('application transition action visibility', [
     'pending' => [
@@ -581,11 +579,6 @@ dataset('transactional quick application actions', [
         ApplicationStatus::Responded,
         ApplicationStatus::TechnicalTest,
     ],
-    'mark follow up sent' => [
-        'markFollowUpSent',
-        ApplicationStatus::Sent,
-        ApplicationStatus::Sent,
-    ],
     'pause application' => [
         'pauseApplication',
         ApplicationStatus::Sent,
@@ -628,17 +621,13 @@ function transactionalQuickActionData(string $actionName): array
         'registerCommunication' => [
             ...$followUpData,
             ...$communicationData,
-            'communication_direction' => JobApplicationEventType::CommunicationReceived->value,
+            'communication_type' => JobApplicationEventType::CommunicationReceived->value,
         ],
         'markAsSent' => [],
         'markAsTechnicalTest' => [
             ...$followUpData,
             ...$communicationData,
             ...$notesData,
-        ],
-        'markFollowUpSent' => [
-            ...$followUpData,
-            ...$communicationData,
         ],
         'pauseApplication' => [
             ...$followUpData,
@@ -818,7 +807,6 @@ test('register communication rejects stale follow up data without overwriting ne
 dataset('quick actions with communication contacts', [
     'register communication' => ['registerCommunication'],
     'mark as technical test' => ['markAsTechnicalTest'],
-    'mark follow up sent' => ['markFollowUpSent'],
 ]);
 
 test('communication quick actions reject contacts not attached to the application', function (
@@ -912,3 +900,399 @@ test('quick actions roll back changes when the event date precedes application c
     'registerCommunication',
     'markAsTechnicalTest',
 ]);
+
+test('register communication defaults to received without selecting a channel or destination status', function () {
+    $application = createQuickActionApplication(
+        'Communication Defaults Company',
+        ApplicationStatus::Sent,
+    );
+
+    $application->forceFill([
+        'next_step' => 'Original next step',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    Livewire::test(ListJobApplications::class)
+        ->mountAction(
+            TestAction::make('registerCommunication')->table($application),
+        )
+        ->assertActionDataSet([
+            'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+            'communication_channel' => null,
+            'occurred_at' => null,
+            'status_to' => null,
+            'next_step' => 'Original next step',
+            'next_action_at' => '2026-09-18',
+        ]);
+});
+
+dataset('quick action communication types', [
+    JobApplicationEventType::CommunicationReceived,
+    JobApplicationEventType::CommunicationSent,
+    JobApplicationEventType::InquirySent,
+    JobApplicationEventType::ResponseReceived,
+    JobApplicationEventType::FollowUpSent,
+]);
+
+test('register communication supports every communication type without automatic status transitions', function (
+    JobApplicationEventType $type,
+) {
+    $application = createQuickActionApplication(
+        'Unified Communication Type Company',
+        ApplicationStatus::Sent,
+        '2026-09-10',
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => $type->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Communication content.',
+                'next_step' => 'Wait for feedback',
+                'next_action_at' => '2026-09-20',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($application->refresh()->status)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->type)
+        ->toBe($type)
+        ->and($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00');
+})->with('quick action communication types');
+
+test('register communication requires a communication channel', function () {
+    $application = createQuickActionApplication(
+        'Missing Communication Channel Company',
+        ApplicationStatus::Sent,
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => null,
+                'communication_detail' => 'Communication without a channel.',
+            ],
+        )
+        ->assertHasFormErrors([
+            'communication_channel' => 'required',
+        ]);
+
+    expect($application->events()->count('*'))->toBe(0);
+});
+
+test('register communication requires communication content', function () {
+    $application = createQuickActionApplication(
+        'Missing Communication Content Company',
+        ApplicationStatus::Sent,
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => null,
+            ],
+        )
+        ->assertHasFormErrors([
+            'communication_detail' => 'required',
+        ]);
+
+    expect($application->events()->count('*'))->toBe(0);
+});
+
+test('register communication applies an explicitly selected destination status', function (
+    ApplicationStatus $destination,
+) {
+    $application = createQuickActionApplication(
+        'Explicit Communication Transition Company',
+        ApplicationStatus::Sent,
+        '2026-09-10',
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::ResponseReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Selection process update.',
+                'status_to' => $destination->value,
+                'next_step' => 'Prepare the next stage',
+                'next_action_at' => '2026-09-20',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    $event = $application->events()->sole();
+
+    expect($application->status)
+        ->toBe($destination)
+        ->and($application->next_step)
+        ->toBe('Prepare the next stage')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-09-20')
+        ->and($event->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->status_to)
+        ->toBe($destination);
+})->with([
+    ApplicationStatus::Responded,
+    ApplicationStatus::Interview,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::WaitingFeedback,
+]);
+
+test('register communication rejects unsupported destination statuses', function (
+    ApplicationStatus $destination,
+) {
+    $application = createQuickActionApplication(
+        'Invalid Communication Transition Company',
+        ApplicationStatus::Sent,
+    );
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::ResponseReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Invalid status transition.',
+                'status_to' => $destination->value,
+            ],
+        )
+        ->assertHasFormErrors(['status_to']);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe(0);
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Sent,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+    ApplicationStatus::FollowUpSent,
+]);
+
+test('register communication preserves an explicitly supplied effective date and time', function () {
+    $application = createQuickActionApplication(
+        'Effective Communication Date Company',
+        ApplicationStatus::Sent,
+    );
+
+    Carbon::setTestNow('2026-09-16 15:30:00');
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Previously received communication.',
+                'occurred_at' => '2026-09-14 11:25:00',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-14 11:25:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe('2026-09-16 15:30:00');
+});
+
+test('register communication rejects a future effective date', function () {
+    $application = createQuickActionApplication(
+        'Future Communication Date Company',
+        ApplicationStatus::Sent,
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Invalid future communication.',
+                'occurred_at' => '2026-09-14 10:00:00',
+            ],
+        )
+        ->assertHasErrors();
+
+    expect($application->events()->count('*'))->toBe(0);
+});
+
+test('register communication preserves current follow up when recording historical activity', function () {
+    $application = createQuickActionApplication(
+        'Historical Communication Company',
+        ApplicationStatus::Sent,
+    );
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Application sent',
+        'status_to' => ApplicationStatus::Responded,
+    ]);
+
+    Carbon::setTestNow('2026-09-16 10:00:00');
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Interview scheduled',
+        'status_to' => ApplicationStatus::Interview,
+    ]);
+
+    $application->forceFill([
+        'next_step' => 'Prepare interview',
+        'next_action_at' => '2026-09-22',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Historical communication.',
+                'occurred_at' => '2026-09-14 12:00:00',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()
+        ->where(
+            'type',
+            JobApplicationEventType::CommunicationReceived->value,
+        )
+        ->sole();
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($event->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull();
+});
+
+test('register communication records terminal application activity without restoring follow up', function (
+    ApplicationStatus $status,
+) {
+    $application = createQuickActionApplication(
+        'Terminal Communication Company',
+        $status,
+    );
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Communication after the process ended.',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($event->status_from)
+        ->toBe($status)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull();
+})->with([
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('register communication updates paused application follow up without reopening it', function () {
+    $application = createQuickActionApplication(
+        'Paused Communication Company',
+        ApplicationStatus::Paused,
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'The process remains paused.',
+                'next_step' => 'Review paused application',
+                'next_action_at' => '2026-09-30',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    $event = $application->events()->sole();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::Paused)
+        ->and($application->next_step)
+        ->toBe('Review paused application')
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-09-30')
+        ->and($event->status_to)
+        ->toBeNull();
+});
+
+test('register communication does not automatically assign the primary contact', function () {
+    $application = createQuickActionApplication(
+        'Optional Communication Contact Company',
+        ApplicationStatus::Sent,
+    );
+
+    $contact = createQuickActionContact('Primary Recruiter');
+
+    $application->contacts()->attach($contact->id, [
+        'is_primary' => true,
+    ]);
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                'communication_channel' => CommunicationChannel::Email->value,
+                'communication_detail' => 'Communication without an identified contact.',
+                'contact_id' => null,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($application->events()->sole()->contact_id)
+        ->toBeNull();
+});
