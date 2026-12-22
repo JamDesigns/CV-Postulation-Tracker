@@ -3,16 +3,18 @@
 namespace App\Filament\Resources\Interviews\Schemas;
 
 use App\Enums\InterviewModality;
-use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewType;
 use App\Models\Interview;
 use Closure;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -57,17 +59,101 @@ class InterviewForm
                                     ])
                                     ->preload()
                                     ->required()
+                                    ->disabled(
+                                        fn (?Interview $record): bool => $record !== null,
+                                    )
+                                    ->dehydrated(
+                                        fn (?Interview $record): bool => $record === null,
+                                    )
                                     ->autofocus()
                                     ->columnSpan(2),
                             ] : []),
 
+                            Select::make('scheduling_type')
+                                ->label(__('interviews.fields.scheduling_type'))
+                                ->options(InterviewSchedulingType::options())
+                                ->default(InterviewSchedulingType::Scheduled->value)
+                                ->required(
+                                    fn (?Interview $record): bool => $record === null,
+                                )
+                                ->disabled(
+                                    fn (?Interview $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (?Interview $record): bool => $record === null,
+                                )
+                                ->live()
+                                ->afterStateUpdated(
+                                    function (Set $set, $state): void {
+                                        if ($state === InterviewSchedulingType::Scheduled->value) {
+                                            $set('deadline_at', null);
+                                        }
+
+                                        if ($state === InterviewSchedulingType::Asynchronous->value) {
+                                            $set('interview_at', null);
+                                        }
+                                    },
+                                ),
+
+                            Select::make('interview_type')
+                                ->label(__('interviews.fields.interview_type'))
+                                ->options(InterviewType::options())
+                                ->default(InterviewType::Hr->value)
+                                ->required(),
+
+                            Select::make('interview_modality')
+                                ->label(__('interviews.fields.interview_modality'))
+                                ->options(InterviewModality::options())
+                                ->required(
+                                    fn (?Interview $record): bool => $record === null
+                                        || filled($record->interview_modality),
+                                ),
+
+                            DateTimePicker::make('received_at')
+                                ->label(__('interviews.fields.received_at'))
+                                ->helperText(
+                                    __('interviews.helpers.received_at'),
+                                )
+                                ->maxDate(fn () => now())
+                                ->seconds(false)
+                                ->disabled(
+                                    fn (?Interview $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (?Interview $record): bool => $record === null,
+                                ),
+
                             DateTimePicker::make('interview_at')
                                 ->label(__('interviews.fields.interview_at'))
+                                ->seconds(false)
+                                ->visible(
+                                    fn (Get $get): bool => self::hasSchedulingType(
+                                        $get('scheduling_type'),
+                                        InterviewSchedulingType::Scheduled,
+                                    ),
+                                )
+                                ->required(
+                                    fn (Get $get, ?Interview $record): bool => $record === null
+                                        && self::hasSchedulingType(
+                                            $get('scheduling_type'),
+                                            InterviewSchedulingType::Scheduled,
+                                        ),
+                                )
+                                ->disabled(
+                                    fn (?Interview $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (Get $get, ?Interview $record): bool => $record === null
+                                        && self::hasSchedulingType(
+                                            $get('scheduling_type'),
+                                            InterviewSchedulingType::Scheduled,
+                                        ),
+                                )
                                 ->rules([
                                     fn (Get $get, $record, $livewire): Closure => function (
                                         string $attribute,
                                         $value,
-                                        Closure $fail
+                                        Closure $fail,
                                     ) use ($get, $record, $livewire): void {
                                         $jobApplicationId = $livewire instanceof RelationManager
                                             ? $livewire->getOwnerRecord()->getKey()
@@ -75,7 +161,11 @@ class InterviewForm
 
                                         $interviewType = $get('interview_type');
 
-                                        if (blank($jobApplicationId) || blank($interviewType) || blank($value)) {
+                                        if (
+                                            blank($jobApplicationId)
+                                            || blank($interviewType)
+                                            || blank($value)
+                                        ) {
                                             return;
                                         }
 
@@ -97,22 +187,41 @@ class InterviewForm
                                     },
                                 ]),
 
-                            Select::make('interview_type')
-                                ->label(__('interviews.fields.interview_type'))
-                                ->options(InterviewType::options())
-                                ->default(InterviewType::Hr->value)
-                                ->required(),
+                            DateTimePicker::make('deadline_at')
+                                ->label(__('interviews.fields.deadline_at'))
+                                ->seconds(false)
+                                ->visible(
+                                    fn (Get $get): bool => self::hasSchedulingType(
+                                        $get('scheduling_type'),
+                                        InterviewSchedulingType::Asynchronous,
+                                    ),
+                                )
+                                ->required(
+                                    fn (Get $get, ?Interview $record): bool => $record === null
+                                        && self::hasSchedulingType(
+                                            $get('scheduling_type'),
+                                            InterviewSchedulingType::Asynchronous,
+                                        ),
+                                )
+                                ->disabled(
+                                    fn (?Interview $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (Get $get, ?Interview $record): bool => $record === null
+                                        && self::hasSchedulingType(
+                                            $get('scheduling_type'),
+                                            InterviewSchedulingType::Asynchronous,
+                                        ),
+                                ),
 
-                            Select::make('interview_modality')
-                                ->label(__('interviews.fields.interview_modality'))
-                                ->options(InterviewModality::options())
-                                ->required(fn (?Interview $record): bool => $record === null || filled($record->interview_modality)),
+                            TextInput::make('platform')
+                                ->label(__('interviews.fields.platform'))
+                                ->maxLength(255),
 
-                            Select::make('result')
-                                ->label(__('interviews.fields.result'))
-                                ->options(InterviewResult::options())
-                                ->default(InterviewResult::Pending->value)
-                                ->required(),
+                            TextInput::make('meeting_url')
+                                ->label(__('interviews.fields.meeting_url'))
+                                ->url()
+                                ->columnSpan(2),
                         ])
                         ->columns(3),
 
@@ -152,7 +261,7 @@ class InterviewForm
                         ])
                         ->columns(2),
 
-                    Tabs\Tab::make(__('interviews.sections.result'))
+                    Tabs\Tab::make(__('interviews.sections.notes'))
                         ->schema([
                             Textarea::make('notes')
                                 ->label(__('interviews.fields.notes'))
@@ -166,5 +275,12 @@ class InterviewForm
                 ])
                 ->columnSpanFull(),
         ];
+    }
+
+    private static function hasSchedulingType(
+        InterviewSchedulingType|string|null $value,
+        InterviewSchedulingType $type,
+    ): bool {
+        return $value === $type || $value === $type->value;
     }
 }

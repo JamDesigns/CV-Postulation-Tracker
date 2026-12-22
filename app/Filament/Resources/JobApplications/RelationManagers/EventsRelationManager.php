@@ -21,6 +21,7 @@ use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -32,6 +33,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\LazyCollection;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class EventsRelationManager extends RelationManager
@@ -54,7 +56,7 @@ class EventsRelationManager extends RelationManager
             ->components([
                 Select::make('type')
                     ->label(__('job-application-events.fields.type'))
-                    ->options(JobApplicationEventType::options())
+                    ->options(fn (?JobApplicationEvent $record): array => self::manualEventTypeOptions($record))
                     ->default(JobApplicationEventType::ManualNote->value)
                     ->required()
                     ->autofocus()
@@ -282,6 +284,11 @@ class EventsRelationManager extends RelationManager
                 CreateAction::make()
                     ->databaseTransaction()
                     ->label(__('job-application-events.actions.create'))
+                    ->mutateDataUsing(function (array $data): array {
+                        self::ensureManualEventType($data['type'] ?? null);
+
+                        return $data;
+                    })
                     ->after(fn () => $this
                         ->dispatch('job-application-updated')
                         ->to(ViewJobApplication::class)),
@@ -291,16 +298,30 @@ class EventsRelationManager extends RelationManager
                     ViewAction::make()
                         ->modalHeading(__('job-application-events.actions.view')),
                     EditAction::make()
-                        ->databaseTransaction(),
+                        ->databaseTransaction()
+                        ->visible(fn (JobApplicationEvent $record): bool => ! self::isProtectedEvent($record))
+                        ->mutateDataUsing(function (array $data, JobApplicationEvent $record): array {
+                            self::ensureEditableEvent($record);
+                            self::ensureManualEventType($data['type'] ?? null);
+
+                            return $data;
+                        }),
                     DeleteAction::make()
-                        ->databaseTransaction(),
+                        ->databaseTransaction()
+                        ->visible(fn (JobApplicationEvent $record): bool => ! self::isProtectedEvent($record))
+                        ->before(fn (JobApplicationEvent $record) => self::ensureEditableEvent($record)),
                 ]),
             ])
+            ->checkIfRecordIsSelectableUsing(fn (JobApplicationEvent $record): bool => ! self::isProtectedEvent($record))
             ->toolbarActions([
                 BulkActionGroup::make([
                     DeleteBulkAction::make()
                         ->databaseTransaction()
                         ->using(function (Collection|LazyCollection $records): void {
+                            foreach ($records as $record) {
+                                self::ensureEditableEvent($record);
+                            }
+
                             foreach ($records as $record) {
                                 /** @var Model $record */
                                 if (! $record->delete()) {
@@ -312,6 +333,49 @@ class EventsRelationManager extends RelationManager
                         }),
                 ]),
             ]);
+    }
+
+    private static function manualEventTypeOptions(?JobApplicationEvent $record): array
+    {
+        return collect(JobApplicationEventType::cases())
+            ->filter(fn (JobApplicationEventType $type): bool => ! $type->isInterviewEvent()
+                || $record?->type === $type)
+            ->mapWithKeys(fn (JobApplicationEventType $type): array => [$type->value => $type->label()])
+            ->all();
+    }
+
+    private static function isProtectedEvent(JobApplicationEvent $record): bool
+    {
+        return $record->type->isInterviewEvent();
+    }
+
+    private static function ensureEditableEvent(JobApplicationEvent $record): void
+    {
+        $record->refresh();
+
+        if (self::isProtectedEvent($record)) {
+            self::rejectProtectedEvent();
+        }
+    }
+
+    private static function ensureManualEventType(JobApplicationEventType|string|null $type): void
+    {
+        if (self::resolveEventType($type)?->isInterviewEvent()) {
+            self::rejectProtectedEvent();
+        }
+    }
+
+    private static function rejectProtectedEvent(): never
+    {
+        $message = __('job-application-events.validation.interview_event_managed_automatically');
+
+        Notification::make()
+            ->danger()
+            ->title($message)
+            ->persistent()
+            ->send();
+
+        throw ValidationException::withMessages(['type' => $message]);
     }
 
     private static function supportsCommunicationChannel(

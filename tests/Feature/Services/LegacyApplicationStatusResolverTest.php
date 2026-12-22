@@ -2,6 +2,7 @@
 
 use App\Enums\ApplicationStatus;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
@@ -285,6 +286,7 @@ dataset('legacy interview activity', [
     'created before follow up' => [
         '2026-12-01 10:00:00',
         '2026-12-01 10:00:00',
+        InterviewStatus::Confirmed,
         InterviewResult::Pending,
         ApplicationStatus::Interview,
     ],
@@ -292,6 +294,7 @@ dataset('legacy interview activity', [
     'created after follow up' => [
         '2026-12-03 10:00:00',
         '2026-12-03 10:00:00',
+        InterviewStatus::Confirmed,
         InterviewResult::Pending,
         null,
     ],
@@ -299,13 +302,15 @@ dataset('legacy interview activity', [
     'updated after follow up' => [
         '2026-12-01 10:00:00',
         '2026-12-03 10:00:00',
-        InterviewResult::WaitingFeedback,
+        InterviewStatus::WaitingFeedback,
+        InterviewResult::Pending,
         null,
     ],
 
     'created at the same time as follow up' => [
         '2026-12-02 10:00:00',
         '2026-12-02 10:00:00',
+        InterviewStatus::Confirmed,
         InterviewResult::Pending,
         null,
     ],
@@ -313,14 +318,48 @@ dataset('legacy interview activity', [
     'cancelled after follow up' => [
         '2026-12-03 10:00:00',
         '2026-12-03 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewStatus::Cancelled,
+        InterviewResult::Pending,
         ApplicationStatus::Interview,
+    ],
+
+    'started after follow up' => [
+        '2026-12-01 10:00:00',
+        '2026-12-03 10:00:00',
+        InterviewStatus::InProgress,
+        InterviewResult::Pending,
+        null,
+    ],
+
+    'completed after follow up' => [
+        '2026-12-01 10:00:00',
+        '2026-12-03 10:00:00',
+        InterviewStatus::Completed,
+        InterviewResult::Pending,
+        null,
+    ],
+
+    'passed after follow up' => [
+        '2026-12-01 10:00:00',
+        '2026-12-03 10:00:00',
+        InterviewStatus::Finished,
+        InterviewResult::Passed,
+        null,
+    ],
+
+    'rejected after follow up' => [
+        '2026-12-01 10:00:00',
+        '2026-12-03 10:00:00',
+        InterviewStatus::Finished,
+        InterviewResult::Rejected,
+        null,
     ],
 ]);
 
 test('it checks potentially conflicting interview activity', function (
     string $createdAt,
     string $updatedAt,
+    InterviewStatus $status,
     InterviewResult $result,
     ?ApplicationStatus $expected,
 ) {
@@ -336,6 +375,7 @@ test('it checks potentially conflicting interview activity', function (
     $application->interviews()->make([
         'interview_at' => '2026-12-10 10:00:00',
         'interview_type' => InterviewType::Hr,
+        'status' => $status,
         'result' => $result,
     ])->forceFill([
         'created_at' => $createdAt,

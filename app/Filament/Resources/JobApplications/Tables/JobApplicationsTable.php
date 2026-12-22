@@ -8,6 +8,9 @@ use App\Enums\ApplicationRejectionReason;
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
 use App\Enums\Currency;
+use App\Enums\InterviewModality;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\NextActionUrgency;
 use App\Enums\SourceType;
@@ -18,6 +21,7 @@ use App\Models\JobApplication;
 use App\Models\JobApplicationContact;
 use App\Services\ApplicationCommunicationService;
 use App\Services\ApplicationTransitionService;
+use App\Services\InterviewLifecycleService;
 use App\Support\CurrencyFormatter;
 use Carbon\Exceptions\InvalidFormatException;
 use Filament\Actions\Action;
@@ -32,6 +36,7 @@ use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Grid;
@@ -405,6 +410,8 @@ class JobApplicationsTable
                                 );
                                 $nextActionAt = today()->addDays(7);
 
+                                $record->clearInterviewFollowUp();
+
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Sent->value,
                                     'sent_at' => today(),
@@ -425,6 +432,82 @@ class JobApplicationsTable
                                     ApplicationStatus::Sent,
                                     $nextActionAt,
                                 );
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
+                        }),
+
+                    Action::make('registerInterview')
+                        ->databaseTransaction()
+                        ->label(__('interviews.actions.create'))
+                        ->icon(Heroicon::OutlinedCalendarDays)
+                        ->color('primary')
+                        ->visible(fn (JobApplication $record): bool => self::canRegisterInterview($record))
+                        ->schema([
+                            Grid::make(2)
+                                ->schema([
+                                    Select::make('scheduling_type')
+                                        ->label(__('interviews.fields.scheduling_type'))
+                                        ->options(InterviewSchedulingType::options())
+                                        ->default(InterviewSchedulingType::Scheduled->value)
+                                        ->required()
+                                        ->live()
+                                        ->afterStateUpdated(function (Set $set): void {
+                                            $set('interview_at', null);
+                                            $set('deadline_at', null);
+                                        }),
+                                    Select::make('interview_type')
+                                        ->label(__('interviews.fields.interview_type'))
+                                        ->options(InterviewType::options())
+                                        ->default(InterviewType::Hr->value)
+                                        ->required(),
+                                    Select::make('interview_modality')
+                                        ->label(__('interviews.fields.interview_modality'))
+                                        ->options(InterviewModality::options())
+                                        ->required(),
+                                    DateTimePicker::make('received_at')
+                                        ->label(__('interviews.fields.received_at'))
+                                        ->helperText(__('interviews.helpers.received_at'))
+                                        ->maxDate(now())
+                                        ->seconds(false),
+                                    DateTimePicker::make('interview_at')
+                                        ->label(__('interviews.fields.interview_at'))
+                                        ->visible(fn (Get $get): bool => $get('scheduling_type') === InterviewSchedulingType::Scheduled->value)
+                                        ->required(fn (Get $get): bool => $get('scheduling_type') === InterviewSchedulingType::Scheduled->value)
+                                        ->seconds(false),
+                                    DateTimePicker::make('deadline_at')
+                                        ->label(__('interviews.fields.deadline_at'))
+                                        ->visible(fn (Get $get): bool => $get('scheduling_type') === InterviewSchedulingType::Asynchronous->value)
+                                        ->required(fn (Get $get): bool => $get('scheduling_type') === InterviewSchedulingType::Asynchronous->value)
+                                        ->seconds(false),
+                                    TextInput::make('platform')
+                                        ->label(__('interviews.fields.platform'))
+                                        ->maxLength(255),
+                                    TextInput::make('meeting_url')
+                                        ->label(__('interviews.fields.meeting_url'))
+                                        ->url()
+                                        ->columnSpanFull(),
+                                ]),
+                            Textarea::make('notes')
+                                ->label(__('interviews.fields.notes'))
+                                ->rows(3)
+                                ->autosize()
+                                ->extraInputAttributes(['style' => 'max-height: 7rem;'])
+                                ->columnSpanFull(),
+                        ])
+                        ->action(function (JobApplication $record, array $data): void {
+                            try {
+                                $record->refresh();
+
+                                if (! self::canRegisterInterview($record)) {
+                                    throw ValidationException::withMessages([
+                                        'status' => __('interviews.validation.action_not_allowed'),
+                                    ]);
+                                }
+
+                                app(InterviewLifecycleService::class)->register($record, $data);
                             } catch (ValidationException $exception) {
                                 self::notifyValidationFailure($exception);
 
@@ -561,6 +644,8 @@ class JobApplicationsTable
 
                                 $contactId = $data['contact_id'] ?? null;
 
+                                $record->clearInterviewFollowUp();
+
                                 $record->forceFill([
                                     'status' => ApplicationStatus::TechnicalTest->value,
                                     'next_step' => $nextStep,
@@ -642,6 +727,8 @@ class JobApplicationsTable
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
                                 $nextActionAt = $data['next_action_at'] ?? null;
 
+                                $record->clearInterviewFollowUp();
+
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Paused->value,
                                     'next_step' => $nextStep,
@@ -704,6 +791,8 @@ class JobApplicationsTable
                                 $locale = app()->getLocale();
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
+                                $record->clearInterviewFollowUp();
+
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Rejected->value,
                                     'rejection_reason' => $data['rejection_reason'],
@@ -761,6 +850,8 @@ class JobApplicationsTable
                                 );
                                 $locale = app()->getLocale();
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
+
+                                $record->clearInterviewFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Hired->value,
@@ -848,6 +939,8 @@ class JobApplicationsTable
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
                                 $nextActionAt = $data['next_action_at'] ?? null;
 
+                                $record->clearInterviewFollowUp();
+
                                 $record->forceFill([
                                     'status' => $statusTo,
                                     'next_step' => $nextStep,
@@ -891,6 +984,18 @@ class JobApplicationsTable
                         }),
                 ]),
             ]);
+    }
+
+    private static function canRegisterInterview(JobApplication $record): bool
+    {
+        return in_array($record->status, [
+            ApplicationStatus::Pending,
+            ApplicationStatus::Sent,
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ], true);
     }
 
     private static function notifyValidationFailure(ValidationException $exception): void

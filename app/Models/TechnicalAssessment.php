@@ -100,6 +100,8 @@ class TechnicalAssessment extends Model
                 ? ($assessment->scheduled_at ?? $assessment->deadline_at)?->toDateString()
                 : null;
 
+            $jobApplication->clearInterviewFollowUp();
+
             $jobApplication->forceFill([
                 'status' => $status,
                 'next_step' => $status->nextStep(),
@@ -137,6 +139,8 @@ class TechnicalAssessment extends Model
             }
 
             $status = ApplicationStatus::WaitingFeedback;
+
+            $jobApplication->clearInterviewFollowUp();
 
             $jobApplication->forceFill([
                 'status' => $status,

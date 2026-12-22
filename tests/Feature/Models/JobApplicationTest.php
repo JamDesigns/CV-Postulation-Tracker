@@ -3,8 +3,11 @@
 use App\Enums\ApplicationRejectionReason;
 use App\Enums\ApplicationStatus;
 use App\Enums\Currency;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewType;
 use App\Enums\NextActionUrgency;
 use App\Models\CvVersion;
+use App\Models\Interview;
 use App\Models\JobApplication;
 use App\Models\TechnicalDossierVersion;
 use App\Services\ExchangeRateService;
@@ -1059,4 +1062,404 @@ test('it allows application creation without exchange rates when the ECB is unav
 
     assertDatabaseCount('job_applications', 1);
     assertDatabaseCount('job_application_exchange_rates', 0);
+});
+
+function createApplicationWithInterviewFollowUp(): JobApplication
+{
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Interview Follow Up Ownership Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_at' => '2026-11-20 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-20',
+    );
+
+    return $application->refresh();
+}
+
+test('it assigns interview follow up ownership', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->followUpInterview->getKey())
+        ->toBe($interview->getKey())
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::Interview->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-11-20');
+});
+
+test('it prevents mass assignment of interview follow up ownership', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    expect($application->isFillable('follow_up_interview_id'))
+        ->toBeFalse();
+});
+
+test('it preserves interview follow up ownership when unrelated attributes change', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interviewId = $application->follow_up_interview_id;
+
+    $application->forceFill([
+        'location' => 'Barcelona',
+    ])->save();
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($application->location)
+        ->toBe('Barcelona');
+});
+
+test('it clears interview follow up ownership when follow up attributes change manually', function (
+    array $attributes,
+) {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $application->forceFill($attributes)->save();
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull();
+})->with([
+    'status' => [[
+        'status' => ApplicationStatus::WaitingFeedback,
+    ]],
+    'next step' => [[
+        'next_step' => 'Contact recruiter',
+    ]],
+    'next action date' => [[
+        'next_action_at' => '2026-11-25',
+    ]],
+    'removed next action date' => [[
+        'next_action_at' => null,
+    ]],
+]);
+
+test('it preserves interview follow up ownership when follow up values remain unchanged', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interviewId = $application->follow_up_interview_id;
+
+    $application->forceFill([
+        'status' => ApplicationStatus::Interview,
+        'next_step' => ApplicationStatus::Interview->nextStep(),
+        'next_action_at' => '2026-11-20',
+    ])->save();
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBe($interviewId);
+});
+
+test('it clears interview follow up ownership when leaving interview related statuses', function (
+    ApplicationStatus $status,
+) {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $application->forceFill([
+        'status' => $status,
+    ])->save();
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe($status);
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Sent,
+    ApplicationStatus::Responded,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('it clears interview follow up ownership and pending actions when reaching a final status', function (
+    ApplicationStatus $status,
+) {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $application->forceFill([
+        'status' => $status,
+    ])->save();
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_step)
+        ->toBeNull()
+        ->and($application->next_action_at)
+        ->toBeNull();
+})->with([
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('it supports explicitly clearing interview follow up ownership', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $originalStatus = $application->status;
+    $originalNextStep = $application->next_step;
+    $originalNextActionAt = $application->next_action_at?->toDateString();
+
+    $application->load('followUpInterview');
+
+    $application->clearInterviewFollowUp();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->relationLoaded('followUpInterview'))
+        ->toBeFalse()
+        ->and($application->fresh()->follow_up_interview_id)
+        ->not->toBeNull();
+
+    $application->save();
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe($originalStatus)
+        ->and($application->next_step)
+        ->toBe($originalNextStep)
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($originalNextActionAt);
+});
+
+test('it updates automatically managed interview follow up without clearing ownership', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-25',
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-11-25');
+});
+
+test('it preserves ownership when automatically moving to waiting feedback', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::WaitingFeedback->nextStep(),
+        null,
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->status)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_action_at)
+        ->toBeNull();
+});
+
+test('it allows transferring follow up ownership to another interview of the same application', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $application->load('followUpInterview');
+
+    $secondInterview = $application->interviews()->create([
+        'interview_type' => InterviewType::Technical,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_at' => '2026-11-25 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $secondInterview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-25',
+    );
+
+    expect($application->follow_up_interview_id)
+        ->toBe($secondInterview->getKey())
+        ->and($application->followUpInterview->getKey())
+        ->toBe($secondInterview->getKey())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-11-25');
+});
+
+test('it rejects assigning follow up ownership to an interview from another application', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Foreign Interview Ownership Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $otherInterview = $otherApplication->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+    ]);
+
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveInterviewFollowUp(
+        $otherInterview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-25',
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects directly assigning an interview belonging to another application', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Invalid Direct Ownership Company'),
+        'job_title' => 'Frontend Developer',
+    ]);
+
+    $otherInterview = $otherApplication->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+    ]);
+
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->forceFill([
+        'follow_up_interview_id' => $otherInterview->getKey(),
+    ])->save())->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects assigning follow up ownership to an unsaved interview', function () {
+    $application = createApplicationWithInterviewFollowUp();
+
+    $interview = $application->interviews()->make([
+        'interview_type' => InterviewType::Hr,
+    ]);
+
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-25',
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects automatic interview follow up for unsupported application statuses', function (
+    ApplicationStatus $status,
+) {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveInterviewFollowUp(
+        $interview,
+        $status,
+        null,
+        null,
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Sent,
+    ApplicationStatus::Responded,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+    ApplicationStatus::FollowUpSent,
+]);
+
+test('it clears interview follow up ownership when the owning interview is deleted', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    $originalStatus = $application->status;
+    $originalNextStep = $application->next_step;
+    $originalNextActionAt = $application->next_action_at?->toDateString();
+
+    Interview::destroy($interview->getKey());
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe($originalStatus)
+        ->and($application->next_step)
+        ->toBe($originalNextStep)
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($originalNextActionAt);
+});
+
+test('it restores manual follow up handling after automatic persistence fails', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+
+    JobApplication::updating(
+        function (JobApplication $record) use ($application): void {
+            if (
+                $record->getKey() === $application->getKey()
+                && $record->status === ApplicationStatus::WaitingFeedback
+            ) {
+                throw new RuntimeException(
+                    'Simulated automatic follow up persistence failure.',
+                );
+            }
+        },
+    );
+
+    expect(fn () => $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::WaitingFeedback->nextStep(),
+        null,
+    ))->toThrow(
+        RuntimeException::class,
+        'Simulated automatic follow up persistence failure.',
+    );
+
+    $application->refresh();
+
+    $application->forceFill([
+        'next_step' => 'Manual follow up after failure',
+        'next_action_at' => '2026-11-26',
+    ])->save();
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_step)
+        ->toBe('Manual follow up after failure');
 });

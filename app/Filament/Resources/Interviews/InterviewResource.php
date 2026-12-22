@@ -6,6 +6,7 @@ use App\Filament\Resources\Interviews\Pages\CreateInterview;
 use App\Filament\Resources\Interviews\Pages\EditInterview;
 use App\Filament\Resources\Interviews\Pages\ListInterviews;
 use App\Filament\Resources\Interviews\Pages\ViewInterview;
+use App\Filament\Resources\Interviews\RelationManagers\InterviewEventsRelationManager;
 use App\Filament\Resources\Interviews\Schemas\InterviewForm;
 use App\Filament\Resources\Interviews\Schemas\InterviewInfolist;
 use App\Filament\Resources\Interviews\Tables\InterviewsTable;
@@ -62,7 +63,7 @@ class InterviewResource extends Resource
     public static function getRelations(): array
     {
         return [
-            //
+            InterviewEventsRelationManager::class,
         ];
     }
 

@@ -2,6 +2,8 @@
 
 use App\Enums\ApplicationStatus;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Filament\Resources\JobApplications\JobApplicationResource;
 use App\Filament\Widgets\PendingNextStepsTable;
@@ -74,8 +76,10 @@ test('upcoming interview rows link to their application view', function () {
     ]);
 
     $jobApplication->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
         'interview_at' => '2026-09-22 10:00:00',
         'interview_type' => InterviewType::Hr,
+        'status' => InterviewStatus::Confirmed,
         'result' => InterviewResult::Pending,
     ]);
 

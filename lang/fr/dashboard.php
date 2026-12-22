@@ -12,7 +12,7 @@ return [
         'in_process_description' => 'Entretien ou test technique',
 
         'upcoming_interviews' => 'Entretiens à venir',
-        'upcoming_interviews_description' => 'Entretiens en attente avec une date future',
+        'upcoming_interviews_description' => 'Entretiens restant à réaliser avec une date prévue ou une échéance à venir',
 
         'adapted_cvs' => 'Versions de CV',
         'adapted_cvs_description' => 'Versions de CV disponibles',
@@ -38,6 +38,7 @@ return [
             'application' => 'Candidature',
             'company' => 'Entreprise',
             'date' => 'Date',
+            'planning_date' => 'Date de planification',
             'type' => 'Type',
             'result' => 'Résultat',
             'people' => 'Participants',

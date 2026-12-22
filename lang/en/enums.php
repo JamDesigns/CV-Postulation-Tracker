@@ -70,14 +70,40 @@ return [
         'phone' => 'Phone',
         'video_call' => 'Video call',
         'in_person' => 'In person',
+        'digital' => 'Digital',
+    ],
+
+    'interview_scheduling_type' => [
+        'scheduled' => 'Scheduled',
+        'asynchronous' => 'Asynchronous',
+    ],
+
+    'interview_status' => [
+        'confirmed' => 'Confirmed',
+        'in_progress' => 'In progress',
+        'completed' => 'Completed',
+        'waiting_feedback' => 'Awaiting feedback',
+        'finished' => 'Finished',
+        'cancelled' => 'Cancelled',
     ],
 
     'interview_result' => [
         'pending' => 'Pending',
         'passed' => 'Passed',
         'rejected' => 'Rejected',
+    ],
+
+    'interview_event_type' => [
+        'registered' => 'Interview registered',
+        'rescheduled' => 'Interview rescheduled',
+        'deadline_changed' => 'Deadline changed',
+        'started' => 'Interview started',
+        'completed' => 'Interview completed',
         'waiting_feedback' => 'Awaiting feedback',
-        'cancelled' => 'Cancelled',
+        'result_received' => 'Result received',
+        'cancelled' => 'Interview cancelled',
+        'comment_added' => 'Comment added',
+        'details_updated' => 'Details updated',
     ],
 
     'technical_assessment_type' => [

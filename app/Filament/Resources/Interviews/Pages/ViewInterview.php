@@ -2,7 +2,10 @@
 
 namespace App\Filament\Resources\Interviews\Pages;
 
+use App\Filament\Resources\Interviews\Actions\InterviewLifecycleActions;
 use App\Filament\Resources\Interviews\InterviewResource;
+use App\Models\Interview;
+use Filament\Actions\ActionGroup;
 use Filament\Actions\EditAction;
 use Filament\Resources\Pages\ViewRecord;
 
@@ -13,6 +16,19 @@ class ViewInterview extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
+            ActionGroup::make(
+                InterviewLifecycleActions::make(
+                    function (Interview $interview): void {
+                        $this->getRecord()->refresh();
+
+                        $this->dispatch('$refresh');
+                    },
+                ),
+            )
+                ->label(__('interviews.actions.lifecycle'))
+                ->icon('heroicon-o-ellipsis-vertical')
+                ->button(),
+
             EditAction::make(),
         ];
     }

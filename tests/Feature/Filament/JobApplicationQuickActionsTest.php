@@ -3,10 +3,17 @@
 use App\Enums\ApplicationRejectionReason;
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
+use App\Enums\InterviewEventType;
+use App\Enums\InterviewModality;
+use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
+use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Filament\Resources\JobApplications\Pages\ListJobApplications;
 use App\Models\Contact;
 use App\Models\CvVersion;
+use App\Models\InterviewEvent;
 use App\Models\JobApplication;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
@@ -1295,4 +1302,166 @@ test('register communication does not automatically assign the primary contact',
 
     expect($application->events()->sole()->contact_id)
         ->toBeNull();
+});
+
+function quickInterviewData(InterviewSchedulingType $type = InterviewSchedulingType::Scheduled): array
+{
+    return [
+        'scheduling_type' => $type->value,
+        'interview_type' => InterviewType::Hr->value,
+        'interview_modality' => ($type === InterviewSchedulingType::Scheduled
+            ? InterviewModality::VideoCall : InterviewModality::Digital)->value,
+        'received_at' => '2026-09-13 09:00:00',
+        'interview_at' => $type === InterviewSchedulingType::Scheduled ? '2026-09-22 10:00:00' : null,
+        'deadline_at' => $type === InterviewSchedulingType::Asynchronous ? '2026-09-23 23:59:00' : null,
+        'platform' => 'Test platform',
+        'meeting_url' => 'https://example.com/interview',
+        'notes' => 'Interview instructions.',
+    ];
+}
+
+test('register interview is only visible for active supported application statuses', function (ApplicationStatus $status) {
+    $application = createQuickActionApplication('Interview Visibility Company', $status);
+    $component = Livewire::test(ListJobApplications::class);
+    $action = TestAction::make('registerInterview')->table($application);
+
+    if (in_array($status, [
+        ApplicationStatus::Pending,
+        ApplicationStatus::Sent,
+        ApplicationStatus::Responded,
+        ApplicationStatus::Interview,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::WaitingFeedback,
+    ], true)) {
+        $component->assertActionVisible($action);
+    } else {
+        $component->assertActionHidden($action);
+    }
+})->with(ApplicationStatus::cases());
+
+test('register interview persists planning history and application follow up', function (InterviewSchedulingType $type) {
+    $application = createQuickActionApplication('Quick Interview Company', ApplicationStatus::Responded);
+    $data = quickInterviewData($type);
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(TestAction::make('registerInterview')->table($application), data: $data)
+        ->assertHasNoFormErrors();
+
+    $interview = $application->interviews()->sole();
+    $history = $interview->history()->sole();
+    $event = $application->events()->sole();
+    $application->refresh();
+
+    expect($interview->scheduling_type)->toBe($type)
+        ->and($interview->status)->toBe(InterviewStatus::Confirmed)
+        ->and($interview->result)->toBe(InterviewResult::Pending)
+        ->and($interview->received_at?->toDateTimeString())->toBe($data['received_at'])
+        ->and($interview->interview_at?->toDateTimeString())->toBe($data['interview_at'])
+        ->and($interview->deadline_at?->toDateTimeString())->toBe($data['deadline_at'])
+        ->and($interview->platform)->toBe($data['platform'])
+        ->and($interview->meeting_url)->toBe($data['meeting_url'])
+        ->and($interview->notes)->toBe($data['notes'])
+        ->and($history->type)->toBe(InterviewEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())->toBe($data['received_at'])
+        ->and($event->type)->toBe($type === InterviewSchedulingType::Scheduled
+            ? JobApplicationEventType::InterviewScheduled : JobApplicationEventType::InterviewRegistered)
+        ->and($event->interview_id)->toBe($interview->getKey())
+        ->and($event->occurred_at?->toDateTimeString())->toBe($data['received_at'])
+        ->and($application->status)->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)->toBe($interview->getKey())
+        ->and($application->next_action_at?->toDateString())->toBe($interview->getPlanningDate()?->toDateString());
+})->with(InterviewSchedulingType::cases());
+
+test('register interview requires the appropriate planning date', function (InterviewSchedulingType $type, string $field) {
+    $application = createQuickActionApplication('Missing Interview Date Company', ApplicationStatus::Responded);
+    $original = $application->refresh()->getAttributes();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(TestAction::make('registerInterview')->table($application), data: [
+            ...quickInterviewData($type),
+            $field => null,
+        ])
+        ->assertHasFormErrors([$field]);
+
+    expect($application->refresh()->getAttributes())->toBe($original)
+        ->and($application->interviews()->count('*'))->toBe(0)
+        ->and($application->events()->count('*'))->toBe(0);
+})->with([
+    [InterviewSchedulingType::Scheduled, 'interview_at'],
+    [InterviewSchedulingType::Asynchronous, 'deadline_at'],
+]);
+
+test('register interview preserves independent follow up', function (ApplicationStatus $status) {
+    $application = createQuickActionApplication('Independent Interview Follow Up Company', $status);
+    $application->forceFill([
+        'next_step' => 'Independent selection activity',
+        'next_action_at' => '2026-09-19',
+    ])->save();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(TestAction::make('registerInterview')->table($application), data: quickInterviewData())
+        ->assertHasNoFormErrors();
+
+    expect($application->refresh()->status)->toBe($status)
+        ->and($application->next_step)->toBe('Independent selection activity')
+        ->and($application->next_action_at?->toDateString())->toBe('2026-09-19')
+        ->and($application->follow_up_interview_id)->toBeNull()
+        ->and($application->interviews()->count('*'))->toBe(1)
+        ->and($application->events()->count('*'))->toBe(1);
+})->with([ApplicationStatus::Responded, ApplicationStatus::TechnicalTest]);
+
+test('independent quick actions release interview follow up ownership', function (string $actionName, ApplicationStatus $destination) {
+    $application = createQuickActionApplication('Quick Interview Ownership Company', ApplicationStatus::Interview);
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_type' => InterviewType::Hr,
+        'received_at' => now(),
+        'interview_at' => '2026-09-22 10:00:00',
+    ]);
+    $application->saveInterviewFollowUp($interview, ApplicationStatus::Interview, ApplicationStatus::Interview->nextStep(), '2026-09-22');
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(TestAction::make($actionName)->table($application), data: transactionalQuickActionData($actionName))
+        ->assertHasNoFormErrors();
+
+    expect($application->refresh()->status)->toBe($destination)
+        ->and($application->follow_up_interview_id)->toBeNull()
+        ->and($interview->refresh()->status)->toBe(InterviewStatus::Confirmed)
+        ->and($application->events()->count('*'))->toBe(1);
+})->with([
+    ['registerCommunication', ApplicationStatus::Interview],
+    ['markAsTechnicalTest', ApplicationStatus::TechnicalTest],
+    ['pauseApplication', ApplicationStatus::Paused],
+    ['rejectApplication', ApplicationStatus::Rejected],
+    ['markAsHired', ApplicationStatus::Hired],
+]);
+
+test('register interview rolls back all changes when general event insertion fails', function () {
+    $application = createQuickActionApplication('Transactional Interview Company', ApplicationStatus::Responded);
+    $original = $application->refresh()->getAttributes();
+    $component = Livewire::test(ListJobApplications::class);
+    withoutExceptionHandling();
+
+    DB::unprepared(<<<'SQL'
+        CREATE TEMP TRIGGER fail_quick_interview_event_insert
+        BEFORE INSERT ON job_application_events
+        BEGIN
+            SELECT RAISE(ABORT, 'Simulated interview event insertion failure.');
+        END;
+        SQL);
+
+    try {
+        expect(fn () => $component->callAction(
+            TestAction::make('registerInterview')->table($application),
+            data: quickInterviewData(),
+        ))->toThrow(QueryException::class, 'Simulated interview event insertion failure.');
+
+        expect($application->refresh()->getAttributes())->toBe($original)
+            ->and($application->interviews()->count('*'))->toBe(0)
+            ->and($application->events()->count('*'))->toBe(0)
+            ->and(InterviewEvent::query()->count('*'))->toBe(0);
+    } finally {
+        DB::unprepared('DROP TRIGGER IF EXISTS fail_quick_interview_event_insert');
+        withExceptionHandling();
+    }
 });

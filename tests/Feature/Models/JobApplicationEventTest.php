@@ -2,7 +2,10 @@
 
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
+use App\Enums\InterviewModality;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
@@ -10,7 +13,9 @@ use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
 use App\Models\Contact;
 use App\Models\CvVersion;
+use App\Models\Interview;
 use App\Models\JobApplication;
+use App\Services\InterviewLifecycleService;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 
@@ -152,6 +157,8 @@ test('it sets the application sent date when an event changes the status to sent
         'status' => ApplicationStatus::Pending,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
         'occurred_at' => '2026-08-15 10:30:00',
@@ -181,6 +188,8 @@ test('it preserves the existing application sent date when another event changes
         'sent_at' => '2026-08-10',
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
         'occurred_at' => '2026-08-15 10:30:00',
@@ -200,6 +209,8 @@ test('it does not synchronize the application when an older historical event is 
         'job_title' => 'Full Stack Developer',
         'status' => ApplicationStatus::Pending,
     ]);
+
+    Carbon::setTestNow('2026-08-31 09:00:00');
 
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
@@ -235,6 +246,8 @@ test('it derives the previous status chronologically for an historical event', f
         'status' => ApplicationStatus::Pending,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
         'occurred_at' => '2026-08-10 10:00:00',
@@ -268,6 +281,8 @@ test('it preserves an explicit previous status for an historical event', functio
         'status' => ApplicationStatus::Pending,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
         'communication_channel' => CommunicationChannel::Email,
@@ -294,6 +309,8 @@ test('it does not synchronize the application when a newer interview exists', fu
         'status' => ApplicationStatus::Pending,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
         'occurred_at' => '2026-08-05 10:00:00',
@@ -301,10 +318,12 @@ test('it does not synchronize the application when a newer interview exists', fu
         'status_to' => ApplicationStatus::Sent,
     ]);
 
-    $jobApplication->interviews()->create([
+    app(InterviewLifecycleService::class)->register($jobApplication, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
+        'received_at' => '2026-08-12 10:00:00',
         'interview_at' => '2026-08-20 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $historicalEvent = $jobApplication->events()->create([
@@ -333,6 +352,8 @@ test('it derives the previous status from an earlier interview when creating an 
         'status' => ApplicationStatus::Pending,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $jobApplication->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
         'occurred_at' => '2026-08-05 10:00:00',
@@ -340,9 +361,12 @@ test('it derives the previous status from an earlier interview when creating an 
         'status_to' => ApplicationStatus::Sent,
     ]);
 
-    $jobApplication->interviews()->create([
+    app(InterviewLifecycleService::class)->register($jobApplication, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
+        'received_at' => '2026-08-09 10:00:00',
         'interview_at' => '2026-08-10 10:30:00',
-        'interview_type' => InterviewType::Hr,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $jobApplication->events()->create([
@@ -727,6 +751,8 @@ test('it does not synchronize the application when a newer assessment reception 
         'status' => ApplicationStatus::Responded,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $application->technicalAssessments()->create([
         'test_type' => TechnicalAssessmentType::AtHome,
         'direction' => TechnicalAssessmentDirection::Received,
@@ -763,6 +789,8 @@ test('it protects the application from events preceding assessment completion', 
         'status' => ApplicationStatus::Responded,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $application->technicalAssessments()->create([
         'test_type' => TechnicalAssessmentType::AtHome,
         'direction' => TechnicalAssessmentDirection::Received,
@@ -798,6 +826,8 @@ test('it derives the historical previous status from assessment completion', fun
         'status' => ApplicationStatus::Responded,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $application->technicalAssessments()->create([
         'test_type' => TechnicalAssessmentType::AtHome,
         'direction' => TechnicalAssessmentDirection::Received,
@@ -831,17 +861,21 @@ test('it derives the historical previous status from assessment completion', fun
         ->toBeNull();
 });
 
-test('it synchronizes an event when only cancelled activities have newer dates', function () {
+test('it synchronizes an event when cancelled activities have no newer effective interview activity', function () {
     $application = JobApplication::query()->create([
         'company_id' => companyId('Event With Cancelled Activities Company'),
         'job_title' => 'Full Stack Developer',
         'status' => ApplicationStatus::Responded,
     ]);
 
+    Carbon::setTestNow('2026-08-31 09:00:00');
+
     $application->interviews()->create([
         'interview_at' => '2026-08-20 10:00:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Cancelled,
+        'status' => InterviewStatus::Cancelled,
+        'received_at' => '2026-08-10 10:00:00',
+        'cancelled_at' => '2026-08-12 10:00:00',
     ]);
 
     $application->technicalAssessments()->create([
@@ -877,6 +911,8 @@ test('it uses the current application status for a non historical event', functi
         'job_title' => 'Full Stack Developer',
         'status' => ApplicationStatus::Pending,
     ]);
+
+    Carbon::setTestNow('2026-08-31 09:00:00');
 
     $application->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
@@ -915,6 +951,8 @@ test('it preserves the next action when a historical event has no destination st
         'job_title' => 'Full Stack Developer',
         'status' => ApplicationStatus::Pending,
     ]);
+
+    Carbon::setTestNow('2026-08-31 09:00:00');
 
     $application->events()->create([
         'type' => JobApplicationEventType::ApplicationSent,
@@ -961,10 +999,11 @@ test('it links the automatically generated event to its interview', function () 
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->create([
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
         'interview_at' => '2026-08-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $event = $application->events()->sole();
@@ -1007,10 +1046,11 @@ test('it allows linking an event to an interview from the same application', fun
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->create([
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
         'interview_at' => '2026-08-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $event = $application->events()->create([
@@ -1093,16 +1133,16 @@ test('it revalidates the interview association when editing an event', function 
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->create([
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
         'interview_at' => '2026-08-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $otherInterview = $otherApplication->interviews()->create([
         'interview_at' => '2026-08-07 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $event = $interview->events()->sole();
@@ -1131,10 +1171,11 @@ test('it revalidates the interview association when changing the event applicati
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->create([
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
         'interview_at' => '2026-08-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $event = $interview->events()->sole();
@@ -1159,10 +1200,11 @@ test('it preserves associated events when an interview is deleted', function () 
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->create([
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
         'interview_at' => '2026-08-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_type' => InterviewType::Hr->value,
     ]);
 
     $event = $interview->events()->sole();
@@ -1176,7 +1218,7 @@ test('it preserves associated events when an interview is deleted', function () 
 
     $originalAttributes = $event->getAttributes();
 
-    $interview->delete();
+    Interview::destroy($interview->getKey());
 
     $event->refresh();
 
@@ -1418,6 +1460,11 @@ test('it clears unsupported communication channels when creating events', functi
     JobApplicationEventType::ApplicationSent,
     JobApplicationEventType::InterviewScheduled,
     JobApplicationEventType::InterviewCompleted,
+    JobApplicationEventType::InterviewRegistered,
+    JobApplicationEventType::InterviewRescheduled,
+    JobApplicationEventType::InterviewDeadlineChanged,
+    JobApplicationEventType::InterviewResultReceived,
+    JobApplicationEventType::InterviewCancelled,
     JobApplicationEventType::Paused,
     JobApplicationEventType::Rejected,
     JobApplicationEventType::Reopened,
@@ -1631,3 +1678,76 @@ test('it provides a translated validation message for a missing communication ch
         app()->setLocale($originalLocale);
     }
 })->with(require __DIR__.'/../../../config/locales.php');
+
+test('it preserves application follow-up when a linked lifecycle event is created', function (JobApplicationEventType $type) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Lifecycle Event Synchronization Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
+        'interview_type' => InterviewType::Hr->value,
+        'interview_at' => '2026-08-06 10:30:00',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => $type,
+        'occurred_at' => now(),
+        'title' => 'Lifecycle event',
+        'status_to' => ApplicationStatus::WaitingFeedback,
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    expect($event->refresh()->isInterviewLifecycleEvent())
+        ->toBeTrue()
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    JobApplicationEventType::InterviewScheduled,
+    JobApplicationEventType::InterviewRegistered,
+    JobApplicationEventType::InterviewRescheduled,
+    JobApplicationEventType::InterviewDeadlineChanged,
+    JobApplicationEventType::InterviewCompleted,
+    JobApplicationEventType::InterviewResultReceived,
+    JobApplicationEventType::InterviewCancelled,
+]);
+
+test('it releases interview follow-up ownership when an independent event changes the next action', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Independent Event Follow Up Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
+        'interview_type' => InterviewType::Hr->value,
+        'interview_at' => '2026-08-06 10:30:00',
+    ]);
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBe($interview->getKey());
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Independent follow-up',
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-25');
+});

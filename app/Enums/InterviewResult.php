@@ -7,8 +7,6 @@ enum InterviewResult: string
     case Pending = 'pending';
     case Passed = 'passed';
     case Rejected = 'rejected';
-    case WaitingFeedback = 'waiting_feedback';
-    case Cancelled = 'cancelled';
 
     public function label(): string
     {
@@ -19,10 +17,14 @@ enum InterviewResult: string
     {
         return match ($this) {
             self::Passed => 'success',
-            self::Rejected,
-            self::Cancelled => 'danger',
-            default => 'info',
+            self::Rejected => 'danger',
+            self::Pending => 'info',
         };
+    }
+
+    public function isFinal(): bool
+    {
+        return $this !== self::Pending;
     }
 
     public static function options(): array

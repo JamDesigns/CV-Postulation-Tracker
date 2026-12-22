@@ -3,7 +3,6 @@
 namespace App\Filament\Widgets;
 
 use App\Enums\ApplicationStatus;
-use App\Enums\InterviewResult;
 use App\Models\CvVersion;
 use App\Models\Interview;
 use App\Models\JobApplication;
@@ -40,8 +39,7 @@ class ApplicationStatsOverview extends StatsOverviewWidget
             ->count('*');
 
         $upcomingInterviews = Interview::query()
-            ->where('interview_at', '>=', now(), 'and')
-            ->where('result', '=', InterviewResult::Pending->value, 'and')
+            ->upcoming()
             ->count('*');
 
         $adaptedCvs = CvVersion::query()->count('*');

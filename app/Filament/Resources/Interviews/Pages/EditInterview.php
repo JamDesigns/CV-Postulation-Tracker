@@ -3,9 +3,14 @@
 namespace App\Filament\Resources\Interviews\Pages;
 
 use App\Filament\Resources\Interviews\InterviewResource;
+use App\Models\Interview;
+use App\Services\InterviewLifecycleService;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\ViewAction;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Validation\ValidationException;
 
 class EditInterview extends EditRecord
 {
@@ -20,6 +25,28 @@ class EditInterview extends EditRecord
             DeleteAction::make()
                 ->databaseTransaction(),
         ];
+    }
+
+    protected function handleRecordUpdate(
+        Model $record,
+        array $data,
+    ): Model {
+        /** @var Interview $record */
+        try {
+            return app(InterviewLifecycleService::class)
+                ->updateDetails($record, $data);
+        } catch (ValidationException $exception) {
+            Notification::make()
+                ->danger()
+                ->title(
+                    __('interviews.notifications.lifecycle_error'),
+                )
+                ->body($exception->getMessage())
+                ->persistent()
+                ->send();
+
+            throw $exception;
+        }
     }
 
     public function getTitle(): string
