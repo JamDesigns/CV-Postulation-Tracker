@@ -70,14 +70,40 @@ return [
         'phone' => 'Telefónica',
         'video_call' => 'Videollamada',
         'in_person' => 'Presencial',
+        'digital' => 'Digital',
+    ],
+
+    'interview_scheduling_type' => [
+        'scheduled' => 'Programada',
+        'asynchronous' => 'Asíncrona',
+    ],
+
+    'interview_status' => [
+        'confirmed' => 'Confirmada',
+        'in_progress' => 'En curso',
+        'completed' => 'Realizada',
+        'waiting_feedback' => 'Esperando feedback',
+        'finished' => 'Finalizada',
+        'cancelled' => 'Cancelada',
     ],
 
     'interview_result' => [
         'pending' => 'Pendiente',
         'passed' => 'Superada',
         'rejected' => 'Descartada',
+    ],
+
+    'interview_event_type' => [
+        'registered' => 'Entrevista registrada',
+        'rescheduled' => 'Entrevista reprogramada',
+        'deadline_changed' => 'Fecha límite modificada',
+        'started' => 'Entrevista iniciada',
+        'completed' => 'Entrevista realizada',
         'waiting_feedback' => 'Esperando feedback',
-        'cancelled' => 'Cancelada',
+        'result_received' => 'Resultado recibido',
+        'cancelled' => 'Entrevista cancelada',
+        'comment_added' => 'Comentario añadido',
+        'details_updated' => 'Detalles actualizados',
     ],
 
     'technical_assessment_type' => [

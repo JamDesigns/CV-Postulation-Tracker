@@ -1,14 +1,13 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewEventType;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
-use App\Enums\TechnicalAssessmentDirection;
-use App\Enums\TechnicalAssessmentStatus;
-use App\Enums\TechnicalAssessmentType;
 use App\Models\JobApplication;
-use App\Models\JobApplicationEvent;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 
@@ -20,461 +19,428 @@ afterEach(function () {
     Carbon::setTestNow();
 });
 
-test('it synchronizes the application when an interview is created', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Test Company'),
-        'job_title' => 'Full Stack Developer',
+function createInterviewTestApplication(): JobApplication
+{
+    return JobApplication::query()->create([
+        'company_id' => companyId('Interview Test Company'),
+        'job_title' => 'Backend Developer',
         'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-02',
     ]);
+}
 
-    $interview = $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+test('it assigns the default interview status and result', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::Interview)
-        ->and($jobApplication->next_step)
-        ->toBe(ApplicationStatus::Interview->nextStep())
-        ->and($jobApplication->next_action_at->toDateString())
-        ->toBe('2026-11-06');
-
-    $event = $jobApplication->events()
-        ->where('type', JobApplicationEventType::InterviewScheduled->value)
-        ->first();
-
-    expect($event)->not->toBeNull()
-        ->and($event->occurred_at->toDateTimeString())
-        ->toBe($interview->created_at->toDateTimeString())
-        ->and($event->body)
-        ->toBe('06/11/2026 10:30');
+    expect($interview->fresh()->status)
+        ->toBe(InterviewStatus::Confirmed)
+        ->and($interview->fresh()->result)
+        ->toBe(InterviewResult::Pending);
 });
 
-test('it rejects the application when an interview is created as rejected', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Rejected Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-02',
-    ]);
+test('it persists the interview scheduling information', function () {
+    $application = createInterviewTestApplication();
 
-    $jobApplication->interviews()->create([
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_type' => InterviewType::Technical,
+        'received_at' => '2026-11-01 09:00:00',
         'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Rejected,
-    ]);
+        'platform' => 'Google Meet',
+        'meeting_url' => 'https://meet.google.com/example',
+    ])->fresh();
 
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::Rejected)
-        ->and($jobApplication->next_step)
-        ->toBeNull()
-        ->and($jobApplication->next_action_at)
+    expect($interview->scheduling_type)
+        ->toBe(InterviewSchedulingType::Scheduled)
+        ->and($interview->received_at->toDateTimeString())
+        ->toBe('2026-11-01 09:00:00')
+        ->and($interview->interview_at->toDateTimeString())
+        ->toBe('2026-11-06 10:30:00')
+        ->and($interview->platform)
+        ->toBe('Google Meet')
+        ->and($interview->meeting_url)
+        ->toBe('https://meet.google.com/example')
+        ->and($interview->deadline_at)
         ->toBeNull();
 });
 
-test('it preserves the application state when an interview is created as cancelled', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Cancelled Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-02',
-    ]);
+test('it persists asynchronous interview information', function () {
+    $application = createInterviewTestApplication();
 
-    $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Asynchronous,
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Cancelled,
-    ]);
+        'received_at' => '2026-11-01 09:00:00',
+        'deadline_at' => '2026-11-06 23:59:00',
+    ])->fresh();
 
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::Responded)
-        ->and($jobApplication->next_step)
-        ->toBe('Review response')
-        ->and($jobApplication->next_action_at->toDateString())
-        ->toBe('2026-11-02');
+    expect($interview->scheduling_type)
+        ->toBe(InterviewSchedulingType::Asynchronous)
+        ->and($interview->deadline_at->toDateTimeString())
+        ->toBe('2026-11-06 23:59:00')
+        ->and($interview->interview_at)
+        ->toBeNull();
 });
 
-test('it does not synchronize the application when an historical interview is edited', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Test Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+test('it persists lifecycle dates', function () {
+    $application = createInterviewTestApplication();
 
-    $interview = $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+    $interview = $application->interviews()->create([
         'interview_type' => InterviewType::Technical,
-    ]);
+        'status' => InterviewStatus::Finished,
+        'result' => InterviewResult::Passed,
+        'started_at' => '2026-10-29 10:00:00',
+        'finished_at' => '2026-10-29 11:00:00',
+        'result_communicated_at' => '2026-10-30 12:00:00',
+    ])->fresh();
 
-    $jobApplication->forceFill([
-        'status' => ApplicationStatus::TechnicalTest,
-        'next_step' => 'Complete technical test',
-        'next_action_at' => '2026-11-09',
-    ])->save();
-
-    $interview->forceFill([
-        'interview_at' => '2026-11-10 12:00:00',
-    ])->save();
-
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::TechnicalTest)
-        ->and($jobApplication->next_step)
-        ->toBe('Complete technical test')
-        ->and($jobApplication->next_action_at->toDateString())
-        ->toBe('2026-11-09');
+    expect($interview->started_at->toDateTimeString())
+        ->toBe('2026-10-29 10:00:00')
+        ->and($interview->finished_at->toDateTimeString())
+        ->toBe('2026-10-29 11:00:00')
+        ->and($interview->result_communicated_at->toDateTimeString())
+        ->toBe('2026-10-30 12:00:00')
+        ->and($interview->cancelled_at)
+        ->toBeNull();
 });
 
-test('it does not synchronize the application when an older historical interview is created', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Historical Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+test('it persists the cancellation date', function () {
+    $application = createInterviewTestApplication();
 
-    $jobApplication->events()->create([
-        'type' => JobApplicationEventType::TechnicalTest,
-        'occurred_at' => '2026-11-04 10:00:00',
-        'title' => 'Technical test assigned',
-        'status_to' => ApplicationStatus::TechnicalTest,
-        'next_action_at' => '2026-11-09',
-    ]);
-
-    $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-03 10:30:00',
+    $interview = $application->interviews()->create([
         'interview_type' => InterviewType::Hr,
-    ]);
+        'status' => InterviewStatus::Cancelled,
+        'result' => InterviewResult::Pending,
+        'cancelled_at' => '2026-11-01 09:30:00',
+    ])->fresh();
 
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::TechnicalTest)
-        ->and($jobApplication->next_step)
-        ->toBe(ApplicationStatus::TechnicalTest->nextStep())
-        ->and($jobApplication->next_action_at?->toDateString())
-        ->toBe('2026-11-09');
+    expect($interview->status)
+        ->toBe(InterviewStatus::Cancelled)
+        ->and($interview->result)
+        ->toBe(InterviewResult::Pending)
+        ->and($interview->cancelled_at->toDateTimeString())
+        ->toBe('2026-11-01 09:30:00');
 });
 
-test('it does not synchronize the application when a newer interview already exists', function () {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Multiple Interviews Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
-
-    $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-08 10:30:00',
-        'interview_type' => InterviewType::Technical,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-05 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe(ApplicationStatus::Interview)
-        ->and($jobApplication->next_step)
-        ->toBe(ApplicationStatus::Interview->nextStep())
-        ->and($jobApplication->next_action_at?->toDateString())
-        ->toBe('2026-11-08');
-});
-
-test('it synchronizes supported interview results', function (
+test('it persists interview status independently of its result', function (
+    InterviewStatus $status,
     InterviewResult $result,
-    ApplicationStatus $expectedStatus,
 ) {
-    $jobApplication = JobApplication::query()->create([
-        'company_id' => companyId('Non Final Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+    $application = createInterviewTestApplication();
 
-    $jobApplication->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+    $interview = $application->interviews()->create([
         'interview_type' => InterviewType::Hr,
+        'status' => $status,
         'result' => $result,
-    ]);
+    ])->fresh();
 
-    $jobApplication->refresh();
-
-    expect($jobApplication->status)
-        ->toBe($expectedStatus)
-        ->and($jobApplication->next_step)
-        ->toBe($expectedStatus->nextStep())
-        ->and($jobApplication->next_action_at?->toDateString())
-        ->toBe($expectedStatus === ApplicationStatus::Interview ? '2026-11-06' : null);
+    expect($interview->status)
+        ->toBe($status)
+        ->and($interview->result)
+        ->toBe($result);
 })->with([
-    'pending' => [InterviewResult::Pending, ApplicationStatus::Interview],
-    'waiting feedback' => [InterviewResult::WaitingFeedback, ApplicationStatus::WaitingFeedback],
+    'confirmed' => [
+        InterviewStatus::Confirmed,
+        InterviewResult::Pending,
+    ],
+    'in progress' => [
+        InterviewStatus::InProgress,
+        InterviewResult::Pending,
+    ],
+    'completed' => [
+        InterviewStatus::Completed,
+        InterviewResult::Pending,
+    ],
+    'waiting feedback' => [
+        InterviewStatus::WaitingFeedback,
+        InterviewResult::Pending,
+    ],
+    'finished and passed' => [
+        InterviewStatus::Finished,
+        InterviewResult::Passed,
+    ],
+    'finished and rejected' => [
+        InterviewStatus::Finished,
+        InterviewResult::Rejected,
+    ],
+    'cancelled' => [
+        InterviewStatus::Cancelled,
+        InterviewResult::Pending,
+    ],
 ]);
 
-test('it protects the application when an interview precedes assessment completion', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview Before Assessment Completion Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
+test('it returns the planning date for a scheduled interview', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_type' => InterviewType::Hr,
+        'interview_at' => '2026-11-06 10:30:00',
     ]);
 
-    $application->technicalAssessments()->create([
-        'test_type' => TechnicalAssessmentType::AtHome,
-        'direction' => TechnicalAssessmentDirection::Received,
-        'status' => TechnicalAssessmentStatus::Finished,
-        'received_at' => '2026-11-03 10:00:00',
-        'finished_at' => '2026-11-08 17:00:00',
+    expect($interview->getPlanningDate()?->toDateTimeString())
+        ->toBe('2026-11-06 10:30:00');
+});
+
+test('it returns the planning date for an asynchronous interview', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Asynchronous,
+        'interview_type' => InterviewType::Hr,
+        'deadline_at' => '2026-11-06 23:59:00',
+    ]);
+
+    expect($interview->getPlanningDate()?->toDateTimeString())
+        ->toBe('2026-11-06 23:59:00');
+});
+
+test('it preserves the planning date of a legacy interview', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'scheduling_type' => null,
+        'interview_type' => InterviewType::Hr,
+        'interview_at' => '2026-11-06 10:30:00',
+    ]);
+
+    expect($interview->getPlanningDate()?->toDateTimeString())
+        ->toBe('2026-11-06 10:30:00');
+});
+
+test('it returns no planning date for an undated legacy interview', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'scheduling_type' => null,
+        'interview_type' => InterviewType::Hr,
+        'interview_at' => null,
+    ]);
+
+    expect($interview->getPlanningDate())->toBeNull();
+});
+
+test('it identifies interviews pending completion', function (
+    InterviewStatus $status,
+    bool $expected,
+) {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'status' => $status,
+    ]);
+
+    expect($interview->isPendingCompletion())->toBe($expected);
+})->with([
+    'confirmed' => [InterviewStatus::Confirmed, true],
+    'in progress' => [InterviewStatus::InProgress, true],
+    'completed' => [InterviewStatus::Completed, false],
+    'waiting feedback' => [InterviewStatus::WaitingFeedback, false],
+    'finished' => [InterviewStatus::Finished, false],
+    'cancelled' => [InterviewStatus::Cancelled, false],
+]);
+
+test('it scopes interviews pending completion', function () {
+    $application = createInterviewTestApplication();
+
+    $expectedIds = [];
+
+    foreach (InterviewStatus::cases() as $status) {
+        $interview = $application->interviews()->create([
+            'interview_type' => InterviewType::Hr,
+            'status' => $status,
+        ]);
+
+        if (in_array($status, [
+            InterviewStatus::Confirmed,
+            InterviewStatus::InProgress,
+        ], true)) {
+            $expectedIds[] = $interview->getKey();
+        }
+    }
+
+    expect(
+        $application->interviews()
+            ->pendingCompletion()
+            ->orderBy('id', 'asc')
+            ->pluck('id')
+            ->all()
+    )->toBe($expectedIds);
+});
+
+test('it scopes upcoming scheduled and asynchronous interviews', function () {
+    $application = createInterviewTestApplication();
+
+    $scheduled = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_type' => InterviewType::Hr,
+        'status' => InterviewStatus::Confirmed,
+        'interview_at' => '2026-11-06 10:30:00',
+    ]);
+
+    $asynchronous = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Asynchronous,
+        'interview_type' => InterviewType::Technical,
+        'status' => InterviewStatus::InProgress,
+        'deadline_at' => '2026-11-07 23:59:00',
     ]);
 
     $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'status' => InterviewStatus::Confirmed,
+        'interview_at' => '2026-10-30 10:30:00',
     ]);
 
-    $application->refresh();
+    $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Asynchronous,
+        'interview_type' => InterviewType::Technical,
+        'status' => InterviewStatus::InProgress,
+        'deadline_at' => '2026-10-31 23:59:00',
+    ]);
 
-    expect($application->status)
-        ->toBe(ApplicationStatus::WaitingFeedback)
-        ->and($application->next_step)
-        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
-        ->and($application->next_action_at)
-        ->toBeNull();
+    foreach ([
+        InterviewStatus::Completed,
+        InterviewStatus::WaitingFeedback,
+        InterviewStatus::Finished,
+        InterviewStatus::Cancelled,
+    ] as $index => $status) {
+        $application->interviews()->create([
+            'scheduling_type' => InterviewSchedulingType::Scheduled,
+            'interview_type' => InterviewType::Hr,
+            'status' => $status,
+            'interview_at' => Carbon::parse('2026-11-10 10:00:00')
+                ->addDays($index),
+        ]);
+    }
+
+    $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'status' => InterviewStatus::Confirmed,
+    ]);
+
+    expect(
+        $application->interviews()
+            ->upcoming()
+            ->orderBy('id', 'asc')
+            ->pluck('id')
+            ->all()
+    )->toBe([
+        $scheduled->getKey(),
+        $asynchronous->getKey(),
+    ]);
 });
 
-test('it protects the application when updating an interview preceding assessment completion', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview Result Before Assessment Completion Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+test('it does not synchronize the application when an interview is created directly', function () {
+    $application = createInterviewTestApplication();
+
+    $originalAttributes = $application
+        ->refresh()
+        ->getAttributes();
 
     $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
+        'interview_at' => '2026-11-06 10:30:00',
     ]);
 
-    $application->technicalAssessments()->create([
-        'test_type' => TechnicalAssessmentType::AtHome,
-        'direction' => TechnicalAssessmentDirection::Received,
-        'status' => TechnicalAssessmentStatus::Finished,
-        'received_at' => '2026-11-03 10:00:00',
-        'finished_at' => '2026-11-08 17:00:00',
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($interview->events()->count('*'))
+        ->toBe(0)
+        ->and($interview->history()->count('*'))
+        ->toBe(0);
+});
+
+test('it does not synchronize the application when an interview is updated directly', function () {
+    $application = createInterviewTestApplication();
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
     ]);
 
-    $application->forceFill([
-        'status' => ApplicationStatus::WaitingFeedback,
-        'next_step' => ApplicationStatus::WaitingFeedback->nextStep(),
-        'next_action_at' => '2026-11-12',
-    ])->save();
+    $originalAttributes = $application
+        ->refresh()
+        ->getAttributes();
 
     $interview->update([
+        'status' => InterviewStatus::Finished,
         'result' => InterviewResult::Rejected,
     ]);
 
-    $application->refresh();
-
-    expect($interview->fresh()->result)
+    expect($application->fresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($interview->fresh()->status)
+        ->toBe(InterviewStatus::Finished)
+        ->and($interview->fresh()->result)
         ->toBe(InterviewResult::Rejected)
-        ->and($application->status)
-        ->toBe(ApplicationStatus::WaitingFeedback)
-        ->and($application->next_step)
-        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
-        ->and($application->next_action_at?->toDateString())
-        ->toBe('2026-11-12');
+        ->and($interview->events()->count('*'))
+        ->toBe(0)
+        ->and($interview->history()->count('*'))
+        ->toBe(0);
 });
 
-test('it ignores newer cancelled activities when creating an interview', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview With Cancelled Activities Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
-
-    $application->interviews()->create([
-        'interview_at' => '2026-11-10 10:30:00',
-        'interview_type' => InterviewType::Technical,
-        'result' => InterviewResult::Cancelled,
-    ]);
-
-    $application->technicalAssessments()->create([
-        'test_type' => TechnicalAssessmentType::AtHome,
-        'direction' => TechnicalAssessmentDirection::Received,
-        'status' => TechnicalAssessmentStatus::Cancelled,
-        'received_at' => '2026-11-11 10:00:00',
-    ]);
-
-    $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $application->refresh();
-
-    expect($application->status)
-        ->toBe(ApplicationStatus::Interview)
-        ->and($application->next_step)
-        ->toBe(ApplicationStatus::Interview->nextStep())
-        ->and($application->next_action_at?->toDateString())
-        ->toBe('2026-11-06');
-});
-
-test('it preserves the application when creating an interview without an effective date', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Undated Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-05',
-    ]);
+test('it belongs to a job application', function () {
+    $application = createInterviewTestApplication();
 
     $interview = $application->interviews()->create([
-        'interview_at' => null,
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $application->refresh();
-
-    expect($interview->interview_at)
-        ->toBeNull()
-        ->and($application->status)
-        ->toBe(ApplicationStatus::Responded)
-        ->and($application->next_step)
-        ->toBe('Review response')
-        ->and($application->next_action_at?->toDateString())
-        ->toBe('2026-11-05');
+    expect($interview->jobApplication->getKey())
+        ->toBe($application->getKey());
 });
 
-test('it preserves the application when updating an interview without an effective date', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Undated Interview Result Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-05',
-    ]);
+test('it exposes its application events and lifecycle history', function () {
+    $application = createInterviewTestApplication();
 
     $interview = $application->interviews()->create([
-        'interview_at' => null,
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $interview->update([
-        'result' => InterviewResult::WaitingFeedback,
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::InterviewRegistered,
+        'occurred_at' => now(),
+        'title' => 'Interview registered',
     ]);
 
-    $application->refresh();
-
-    expect($interview->fresh()->result)
-        ->toBe(InterviewResult::WaitingFeedback)
-        ->and($application->status)
-        ->toBe(ApplicationStatus::Responded)
-        ->and($application->next_step)
-        ->toBe('Review response')
-        ->and($application->next_action_at?->toDateString())
-        ->toBe('2026-11-05');
-});
-
-test('it synchronizes a retrospectively registered interview without newer activity', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Retrospective Interview Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
+    $history = $interview->history()->create([
+        'type' => InterviewEventType::Registered,
+        'occurred_at' => now(),
+        'status_to' => InterviewStatus::Confirmed,
+        'result_to' => InterviewResult::Pending,
     ]);
 
-    Carbon::setTestNow('2026-11-10 10:00:00');
-
-    $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $application->refresh();
-
-    $event = $application->events()
-        ->where('type', JobApplicationEventType::InterviewScheduled->value)
-        ->sole();
-
-    expect($application->status)
-        ->toBe(ApplicationStatus::Interview)
-        ->and($application->next_step)
-        ->toBe(ApplicationStatus::Interview->nextStep())
-        ->and($application->next_action_at?->toDateString())
-        ->toBe('2026-11-06')
-        ->and($event->occurred_at->toDateTimeString())
-        ->toBe($interview->created_at->toDateTimeString());
-});
-
-test('it synchronizes the result of a retrospectively registered interview without newer independent activity', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Retrospective Interview Result Company'),
-        'job_title' => 'Full Stack Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
-
-    Carbon::setTestNow('2026-11-10 10:00:00');
-
-    $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $interview->update([
-        'result' => InterviewResult::WaitingFeedback,
-    ]);
-
-    $application->refresh();
-
-    expect($interview->fresh()->result)
-        ->toBe(InterviewResult::WaitingFeedback)
-        ->and($application->status)
-        ->toBe(ApplicationStatus::WaitingFeedback)
-        ->and($application->next_step)
-        ->toBe(ApplicationStatus::WaitingFeedback->nextStep())
-        ->and($application->next_action_at)
-        ->toBeNull();
+    expect($interview->events()->sole()->getKey())
+        ->toBe($event->getKey())
+        ->and($interview->history()->sole()->getKey())
+        ->toBe($history->getKey());
 });
 
 test('it rejects changing the application of an interview with associated events', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Original Interview Application Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+    $application = createInterviewTestApplication();
 
     $otherApplication = JobApplication::query()->create([
-        'company_id' => companyId('Destination Interview Application Company'),
+        'company_id' => companyId('Destination Interview Company'),
         'job_title' => 'Frontend Developer',
         'status' => ApplicationStatus::Responded,
     ]);
 
     $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $event = $interview->events()->sole();
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::InterviewRegistered,
+        'occurred_at' => now(),
+        'title' => 'Interview registered',
+    ]);
 
     expect(fn () => $interview->update([
         'job_application_id' => $otherApplication->getKey(),
@@ -495,29 +461,52 @@ test('it rejects changing the application of an interview with associated events
         ->toBe(0);
 });
 
-test('it allows changing the application of an interview without associated events', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Original Unlinked Interview Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+test('it rejects changing the application of an interview with lifecycle history', function () {
+    $application = createInterviewTestApplication();
 
     $otherApplication = JobApplication::query()->create([
-        'company_id' => companyId('Destination Unlinked Interview Company'),
+        'company_id' => companyId('History Destination Company'),
         'job_title' => 'Frontend Developer',
         'status' => ApplicationStatus::Responded,
     ]);
 
-    $interview = $application->interviews()->make([
-        'interview_at' => '2026-11-06 10:30:00',
+    $interview = $application->interviews()->create([
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $interview->saveQuietly();
+    $history = $interview->history()->create([
+        'type' => InterviewEventType::Registered,
+        'occurred_at' => now(),
+        'status_to' => InterviewStatus::Confirmed,
+    ]);
 
-    expect($interview->events()->count('*'))
+    expect(fn () => $interview->update([
+        'job_application_id' => $otherApplication->getKey(),
+    ]))->toThrow(
+        ValidationException::class,
+        __('interviews.validation.application_change_with_events_not_allowed'),
+    );
+
+    expect($interview->fresh()->job_application_id)
+        ->toBe($application->getKey())
+        ->and($history->fresh()->interview_id)
+        ->toBe($interview->getKey())
+        ->and($otherApplication->interviews()->count('*'))
         ->toBe(0);
+});
+
+test('it allows changing the application of an interview without associated events or history', function () {
+    $application = createInterviewTestApplication();
+
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Unlinked Destination Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+    ]);
 
     $interview->update([
         'job_application_id' => $otherApplication->getKey(),
@@ -530,28 +519,37 @@ test('it allows changing the application of an interview without associated even
         ->and($otherApplication->interviews()->count('*'))
         ->toBe(1)
         ->and($interview->events()->count('*'))
+        ->toBe(0)
+        ->and($interview->history()->count('*'))
         ->toBe(0);
 });
 
-test('it allows editing an interview with associated events without changing its application', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Editable Linked Interview Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+test('it allows editing interview details without modifying associated events or history', function () {
+    $application = createInterviewTestApplication();
 
     $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $event = $interview->events()->sole();
-    $originalEventAttributes = $event->getAttributes();
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::InterviewRegistered,
+        'occurred_at' => now(),
+        'title' => 'Interview registered',
+    ]);
+
+    $history = $interview->history()->create([
+        'type' => InterviewEventType::Registered,
+        'occurred_at' => now(),
+        'status_to' => InterviewStatus::Confirmed,
+    ]);
+
+    $originalEventAttributes = $event->refresh()->getAttributes();
+    $originalHistoryAttributes = $history->refresh()->getAttributes();
 
     $interview->update([
         'job_application_id' => $application->getKey(),
-        'interview_at' => '2026-11-07 11:30:00',
+        'platform' => 'Microsoft Teams',
         'notes' => 'Updated interview notes',
     ]);
 
@@ -559,30 +557,33 @@ test('it allows editing an interview with associated events without changing its
 
     expect($interview->job_application_id)
         ->toBe($application->getKey())
-        ->and($interview->interview_at->format('Y-m-d H:i:s'))
-        ->toBe('2026-11-07 11:30:00')
+        ->and($interview->platform)
+        ->toBe('Microsoft Teams')
         ->and($interview->notes)
         ->toBe('Updated interview notes')
         ->and($interview->events()->count('*'))
         ->toBe(1)
+        ->and($interview->history()->count('*'))
+        ->toBe(1)
         ->and($event->fresh()->getAttributes())
-        ->toBe($originalEventAttributes);
+        ->toBe($originalEventAttributes)
+        ->and($history->fresh()->getAttributes())
+        ->toBe($originalHistoryAttributes);
 });
 
 test('it rejects removing the application from an interview with associated events', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Detached Linked Interview Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
+    $application = createInterviewTestApplication();
 
     $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
     ]);
 
-    $event = $interview->events()->sole();
+    $event = $application->events()->create([
+        'interview_id' => $interview->getKey(),
+        'type' => JobApplicationEventType::InterviewRegistered,
+        'occurred_at' => now(),
+        'title' => 'Interview registered',
+    ]);
 
     expect(fn () => $interview->update([
         'job_application_id' => null,
@@ -593,8 +594,6 @@ test('it rejects removing the application from an interview with associated even
 
     expect($interview->fresh()->job_application_id)
         ->toBe($application->getKey())
-        ->and($event->fresh()->job_application_id)
-        ->toBe($application->getKey())
         ->and($event->fresh()->interview_id)
         ->toBe($interview->getKey());
 });
@@ -602,6 +601,8 @@ test('it rejects removing the application from an interview with associated even
 test('it provides a translated validation message when changing the application of a linked interview', function (
     string $locale,
 ) {
+    $application = createInterviewTestApplication();
+
     $originalLocale = app()->getLocale();
 
     try {
@@ -612,22 +613,20 @@ test('it provides a translated validation message when changing the application 
         expect(app('translator')->hasForLocale($key, $locale))
             ->toBeTrue();
 
-        $application = JobApplication::query()->create([
-            'company_id' => companyId('Translated Linked Interview Company'),
-            'job_title' => 'Backend Developer',
-            'status' => ApplicationStatus::Responded,
-        ]);
-
         $otherApplication = JobApplication::query()->create([
-            'company_id' => companyId('Translated Destination Interview Company'),
+            'company_id' => companyId('Translated Destination Company'),
             'job_title' => 'Frontend Developer',
             'status' => ApplicationStatus::Responded,
         ]);
 
         $interview = $application->interviews()->create([
-            'interview_at' => '2026-11-06 10:30:00',
             'interview_type' => InterviewType::Hr,
-            'result' => InterviewResult::Pending,
+        ]);
+
+        $interview->history()->create([
+            'type' => InterviewEventType::Registered,
+            'occurred_at' => now(),
+            'status_to' => InterviewStatus::Confirmed,
         ]);
 
         expect(fn () => $interview->update([
@@ -640,139 +639,3 @@ test('it provides a translated validation message when changing the application 
         app()->setLocale($originalLocale);
     }
 })->with(require __DIR__.'/../../../config/locales.php');
-
-test('it rolls back interview creation when event creation fails', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview Event Transaction Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-02',
-    ]);
-
-    $originalAttributes = $application->refresh()->getAttributes();
-
-    JobApplicationEvent::creating(
-        function (JobApplicationEvent $event) use ($application): void {
-            if ($event->job_application_id !== $application->getKey()) {
-                return;
-            }
-
-            throw new RuntimeException(
-                'Simulated interview event creation failure.',
-            );
-        },
-    );
-
-    expect(fn () => $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]))->toThrow(
-        RuntimeException::class,
-        'Simulated interview event creation failure.',
-    );
-
-    expect($application->fresh()->getAttributes())
-        ->toBe($originalAttributes)
-        ->and($application->interviews()->count('*'))
-        ->toBe(0)
-        ->and($application->events()->count('*'))
-        ->toBe(0);
-});
-
-test('it rolls back interview and event creation when application synchronization fails', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview Synchronization Transaction Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-        'next_step' => 'Review response',
-        'next_action_at' => '2026-11-02',
-    ]);
-
-    $originalAttributes = $application->refresh()->getAttributes();
-
-    JobApplication::updating(
-        function (JobApplication $record) use ($application): void {
-            if (
-                $record->getKey() !== $application->getKey()
-                || $record->status !== ApplicationStatus::Interview
-            ) {
-                return;
-            }
-
-            throw new RuntimeException(
-                'Simulated interview synchronization failure.',
-            );
-        },
-    );
-
-    expect(fn () => $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]))->toThrow(
-        RuntimeException::class,
-        'Simulated interview synchronization failure.',
-    );
-
-    expect($application->fresh()->getAttributes())
-        ->toBe($originalAttributes)
-        ->and($application->interviews()->count('*'))
-        ->toBe(0)
-        ->and($application->events()->count('*'))
-        ->toBe(0);
-});
-
-test('it rolls back an interview result update when application synchronization fails', function () {
-    $application = JobApplication::query()->create([
-        'company_id' => companyId('Interview Result Transaction Company'),
-        'job_title' => 'Backend Developer',
-        'status' => ApplicationStatus::Responded,
-    ]);
-
-    $interview = $application->interviews()->create([
-        'interview_at' => '2026-11-06 10:30:00',
-        'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Pending,
-    ]);
-
-    $event = $interview->events()->sole();
-
-    $originalApplicationAttributes = $application->refresh()->getAttributes();
-    $originalInterviewAttributes = $interview->refresh()->getAttributes();
-    $originalEventAttributes = $event->refresh()->getAttributes();
-
-    JobApplication::updating(
-        function (JobApplication $record) use ($application): void {
-            if (
-                $record->getKey() !== $application->getKey()
-                || $record->status !== ApplicationStatus::WaitingFeedback
-            ) {
-                return;
-            }
-
-            throw new RuntimeException(
-                'Simulated interview result synchronization failure.',
-            );
-        },
-    );
-
-    expect(fn () => $interview->update([
-        'result' => InterviewResult::WaitingFeedback,
-    ]))->toThrow(
-        RuntimeException::class,
-        'Simulated interview result synchronization failure.',
-    );
-
-    expect($application->fresh()->getAttributes())
-        ->toBe($originalApplicationAttributes)
-        ->and($interview->fresh()->getAttributes())
-        ->toBe($originalInterviewAttributes)
-        ->and($event->fresh()->getAttributes())
-        ->toBe($originalEventAttributes)
-        ->and($application->interviews()->count('*'))
-        ->toBe(1)
-        ->and($application->events()->count('*'))
-        ->toBe(1);
-});

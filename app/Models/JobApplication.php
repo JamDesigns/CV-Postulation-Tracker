@@ -22,6 +22,8 @@ class JobApplication extends Model
 {
     use HasTransactionalPersistence;
 
+    private bool $assigningInterviewFollowUp = false;
+
     protected $fillable = [
         'cv_version_id',
         'company_id',
@@ -57,6 +59,7 @@ class JobApplication extends Model
             'rejection_reason' => ApplicationRejectionReason::class,
             'sent_at' => 'date',
             'next_action_at' => 'date',
+            'follow_up_interview_id' => 'integer',
             'work_mode' => WorkMode::class,
             'salary_min' => 'decimal:2',
             'salary_max' => 'decimal:2',
@@ -181,6 +184,8 @@ class JobApplication extends Model
                 $jobApplication->next_action_at = null;
             }
 
+            $jobApplication->validateInterviewFollowUp();
+
             if (! $jobApplication->dossier_sent) {
                 $jobApplication->technical_dossier_version_id = null;
 
@@ -232,6 +237,105 @@ class JobApplication extends Model
                 ->each
                 ->delete();
         });
+    }
+
+    private function validateInterviewFollowUp(): void
+    {
+        if ($this->follow_up_interview_id === null) {
+            return;
+        }
+
+        if (! in_array($this->status, [
+            ApplicationStatus::Interview,
+            ApplicationStatus::WaitingFeedback,
+        ], true)) {
+            $this->clearInterviewFollowUp();
+
+            return;
+        }
+
+        if (! $this->assigningInterviewFollowUp && (
+            $this->isDirty([
+                'status',
+                'next_step',
+                'next_action_at',
+            ])
+        )) {
+            $this->clearInterviewFollowUp();
+
+            return;
+        }
+
+        if (
+            ! $this->exists
+            || $this->isDirty('follow_up_interview_id')
+            || $this->assigningInterviewFollowUp
+        ) {
+            $belongsToApplication = $this->exists
+                && $this->interviews()
+                    ->whereKey($this->follow_up_interview_id)
+                    ->exists();
+
+            if (! $belongsToApplication) {
+                throw ValidationException::withMessages([
+                    'follow_up_interview_id' => __(
+                        'job-application-events.validation.interview_not_attached_to_application',
+                    ),
+                ]);
+            }
+        }
+    }
+
+    public function clearInterviewFollowUp(): void
+    {
+        $this->follow_up_interview_id = null;
+        $this->unsetRelation('followUpInterview');
+    }
+
+    public function saveInterviewFollowUp(
+        Interview $interview,
+        ApplicationStatus $status,
+        ?string $nextStep,
+        ?string $nextActionAt,
+    ): void {
+        if (
+            ! $this->exists
+            || ! $interview->exists
+            || (int) $interview->job_application_id !== (int) $this->getKey()
+        ) {
+            throw ValidationException::withMessages([
+                'follow_up_interview_id' => __(
+                    'job-application-events.validation.interview_not_attached_to_application',
+                ),
+            ]);
+        }
+
+        if (! in_array($status, [
+            ApplicationStatus::Interview,
+            ApplicationStatus::WaitingFeedback,
+        ], true)) {
+            throw ValidationException::withMessages([
+                'status' => __('job-applications.validation.invalid_status_transition', [
+                    'from' => $this->status->label(),
+                    'to' => $status->label(),
+                ]),
+            ]);
+        }
+
+        $this->assigningInterviewFollowUp = true;
+
+        try {
+            $this->forceFill([
+                'follow_up_interview_id' => $interview->getKey(),
+                'status' => $status,
+                'next_step' => $nextStep,
+                'next_action_at' => $nextActionAt,
+            ])->save();
+
+            $this->unsetRelation('followUpInterview');
+        } finally {
+            $this->assigningInterviewFollowUp = false;
+        }
     }
 
     private static function activeTechnicalDossierVersionIdForCv(int|string|null $cvVersionId): ?int
@@ -308,6 +412,14 @@ class JobApplication extends Model
     public function interviews(): HasMany
     {
         return $this->hasMany(Interview::class);
+    }
+
+    public function followUpInterview(): BelongsTo
+    {
+        return $this->belongsTo(
+            Interview::class,
+            'follow_up_interview_id',
+        );
     }
 
     public function technicalAssessments(): HasMany

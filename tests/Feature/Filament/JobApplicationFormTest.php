@@ -2,6 +2,8 @@
 
 use App\Enums\ApplicationRejectionReason;
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewType;
 use App\Filament\Resources\JobApplications\Pages\CreateJobApplication;
 use App\Filament\Resources\JobApplications\Pages\EditJobApplication;
 use App\Models\CvVersion;
@@ -489,3 +491,200 @@ test('editing application details preserves the current status', function (
         ->and($application->events()->count('*'))
         ->toBe(0);
 })->with(ApplicationStatus::cases());
+
+function createFormApplicationWithInterviewFollowUp(): JobApplication
+{
+    $cvVersion = CvVersion::query()->create([
+        'name' => 'CV Full Stack ES',
+        'language' => 'spanish',
+    ]);
+
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Interview Follow Up Form Company'),
+        'job_title' => 'Senior Developer',
+        'status' => ApplicationStatus::Interview,
+        'cv_version_id' => $cvVersion->getKey(),
+    ]);
+
+    $interview = $application->interviews()->create([
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'interview_type' => InterviewType::Hr,
+        'received_at' => now(),
+        'interview_at' => now()->addDays(7),
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        now()->addDays(7)->toDateString(),
+    );
+
+    return $application->refresh();
+}
+
+test('editing unrelated application details preserves interview follow up ownership', function () {
+    $application = createFormApplicationWithInterviewFollowUp();
+
+    $interviewId = $application->follow_up_interview_id;
+    $nextStep = $application->next_step;
+    $nextActionAt = $application->next_action_at?->toDateString();
+
+    Livewire::test(EditJobApplication::class, [
+        'record' => $application->getRouteKey(),
+    ])
+        ->fillForm([
+            'job_title' => 'Senior Full Stack Developer',
+        ])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    expect($application->job_title)
+        ->toBe('Senior Full Stack Developer')
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($application->next_step)
+        ->toBe($nextStep)
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($nextActionAt);
+});
+
+test('saving unchanged follow up values preserves interview follow up ownership', function () {
+    $application = createFormApplicationWithInterviewFollowUp();
+
+    $interviewId = $application->follow_up_interview_id;
+    $nextStep = $application->next_step;
+    $nextActionAt = $application->next_action_at?->toDateString();
+
+    Livewire::test(EditJobApplication::class, [
+        'record' => $application->getRouteKey(),
+    ])
+        ->fillForm([
+            'status' => $application->status->value,
+            'next_step' => $nextStep,
+            'next_action_at' => $nextActionAt,
+        ])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($application->next_step)
+        ->toBe($nextStep)
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($nextActionAt);
+});
+
+test('editing application follow up manually releases interview follow up ownership', function (
+    string $field,
+    ?string $value,
+) {
+    $application = createFormApplicationWithInterviewFollowUp();
+
+    $interviewId = $application->follow_up_interview_id;
+
+    Livewire::test(EditJobApplication::class, [
+        'record' => $application->getRouteKey(),
+    ])
+        ->fillForm([
+            $field => $value,
+        ])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->interviews()->whereKey($interviewId)->exists())
+        ->toBeTrue();
+
+    if ($field === 'next_action_at') {
+        expect($application->next_action_at?->toDateString())
+            ->toBe($value);
+    } else {
+        expect($application->next_step)->toBe($value);
+    }
+})->with([
+    'change next step' => [
+        'next_step',
+        'Contact the recruiter manually',
+    ],
+    'clear next step' => [
+        'next_step',
+        null,
+    ],
+    'change next action date' => [
+        'next_action_at',
+        '2030-01-15',
+    ],
+    'clear next action date' => [
+        'next_action_at',
+        null,
+    ],
+]);
+
+test('changing application status manually releases interview follow up ownership', function (
+    ApplicationStatus $destination,
+) {
+    $application = createFormApplicationWithInterviewFollowUp();
+
+    $interviewId = $application->follow_up_interview_id;
+
+    $data = [
+        'status' => $destination->value,
+    ];
+
+    if ($destination === ApplicationStatus::Rejected) {
+        $data['rejection_reason'] = ApplicationRejectionReason::cases()[0]->value;
+    }
+
+    Livewire::test(EditJobApplication::class, [
+        'record' => $application->getRouteKey(),
+    ])
+        ->fillForm($data)
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe($destination)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->interviews()->whereKey($interviewId)->exists())
+        ->toBeTrue();
+})->with([
+    ApplicationStatus::Responded,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::WaitingFeedback,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('a forbidden application status transition preserves interview follow up ownership', function () {
+    $application = createFormApplicationWithInterviewFollowUp();
+
+    $originalAttributes = $application->getAttributes();
+
+    Livewire::test(EditJobApplication::class, [
+        'record' => $application->getRouteKey(),
+    ])
+        ->fillForm([
+            'status' => ApplicationStatus::Pending->value,
+        ])
+        ->call('save')
+        ->assertHasFormErrors(['status']);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});

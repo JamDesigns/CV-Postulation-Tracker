@@ -64,8 +64,8 @@ class JobApplicationEvent extends Model
                 $jobApplication !== null
                 && $jobApplication->created_at !== null
                 && $event->occurred_at !== null
-                && $event->occurred_at->startOfDay()->lt(
-                    $jobApplication->created_at->startOfDay()
+                && $event->occurred_at->copy()->startOfDay()->lt(
+                    $jobApplication->created_at->copy()->startOfDay()
                 )
             ) {
                 throw ValidationException::withMessages([
@@ -124,6 +124,10 @@ class JobApplicationEvent extends Model
         });
 
         static::creating(function (JobApplicationEvent $event): void {
+            if ($event->isInterviewLifecycleEvent()) {
+                return;
+            }
+
             $jobApplication = $event->jobApplication;
 
             if (
@@ -144,6 +148,10 @@ class JobApplicationEvent extends Model
         });
 
         static::created(function (JobApplicationEvent $event): void {
+            if ($event->isInterviewLifecycleEvent()) {
+                return;
+            }
+
             $jobApplication = $event->jobApplication;
 
             if (
@@ -159,6 +167,7 @@ class JobApplicationEvent extends Model
                 $jobApplication,
                 $event->occurred_at,
                 $event,
+                untilAt: now(),
             )) {
                 return;
             }
@@ -188,8 +197,21 @@ class JobApplicationEvent extends Model
                 }
             }
 
+            if ($attributes === []) {
+                return;
+            }
+
+            $jobApplication->clearInterviewFollowUp();
+
             $jobApplication->forceFill($attributes)->save();
         });
+    }
+
+    public function isInterviewLifecycleEvent(): bool
+    {
+        return $this->interview_id !== null
+            && $this->type instanceof JobApplicationEventType
+            && $this->type->isInterviewEvent();
     }
 
     private function validateCommunicationChannel(): void

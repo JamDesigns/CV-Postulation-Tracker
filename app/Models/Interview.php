@@ -2,27 +2,43 @@
 
 namespace App\Models;
 
-use App\Enums\ApplicationStatus;
 use App\Enums\InterviewModality;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
-use App\Enums\JobApplicationEventType;
 use App\Models\Concerns\HasTransactionalPersistence;
-use App\Services\ApplicationTimelineService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 
 class Interview extends Model
 {
     use HasTransactionalPersistence;
 
+    protected $attributes = [
+        'status' => 'confirmed',
+        'result' => 'pending',
+    ];
+
     protected $fillable = [
         'job_application_id',
+        'scheduling_type',
+        'status',
         'interview_at',
         'interview_type',
         'interview_modality',
+        'received_at',
+        'deadline_at',
+        'started_at',
+        'finished_at',
+        'result_communicated_at',
+        'cancelled_at',
+        'platform',
+        'meeting_url',
         'people',
         'expected_questions',
         'strengths_to_defend',
@@ -34,9 +50,17 @@ class Interview extends Model
     protected function casts(): array
     {
         return [
+            'scheduling_type' => InterviewSchedulingType::class,
+            'status' => InterviewStatus::class,
             'interview_at' => 'datetime',
             'interview_type' => InterviewType::class,
             'interview_modality' => InterviewModality::class,
+            'received_at' => 'datetime',
+            'deadline_at' => 'datetime',
+            'started_at' => 'datetime',
+            'finished_at' => 'datetime',
+            'result_communicated_at' => 'datetime',
+            'cancelled_at' => 'datetime',
             'result' => InterviewResult::class,
         ];
     }
@@ -48,123 +72,14 @@ class Interview extends Model
                 return;
             }
 
-            if ($interview->events()->exists()) {
+            if (
+                $interview->events()->exists()
+                || $interview->history()->exists()
+            ) {
                 throw ValidationException::withMessages([
                     'job_application_id' => __('interviews.validation.application_change_with_events_not_allowed'),
                 ]);
             }
-        });
-
-        static::created(function (Interview $interview): void {
-            $jobApplication = $interview->jobApplication;
-
-            if ($jobApplication === null) {
-                return;
-            }
-
-            $timeline = app(ApplicationTimelineService::class);
-
-            $hasNewerActivity = $interview->interview_at !== null
-                && $timeline->hasNewerActivity(
-                    $jobApplication,
-                    $interview->interview_at,
-                    $interview,
-                );
-
-            $jobApplication->events()->create([
-                'interview_id' => $interview->getKey(),
-                'type' => JobApplicationEventType::InterviewScheduled,
-                'occurred_at' => $interview->created_at,
-                'title' => __('job-application-events.types.interview_scheduled'),
-                'body' => $interview->interview_at?->format('d/m/Y H:i'),
-            ]);
-
-            if ($interview->interview_at === null) {
-                return;
-            }
-
-            if (in_array($jobApplication->status, [
-                ApplicationStatus::Rejected,
-                ApplicationStatus::Hired,
-                ApplicationStatus::TechnicalTest,
-            ], true)) {
-                return;
-            }
-
-            if (! in_array($interview->result, [
-                InterviewResult::Pending,
-                InterviewResult::WaitingFeedback,
-                InterviewResult::Rejected,
-            ], true)) {
-                return;
-            }
-
-            if ($hasNewerActivity) {
-                return;
-            }
-
-            $status = match ($interview->result) {
-                InterviewResult::Rejected => ApplicationStatus::Rejected,
-                InterviewResult::WaitingFeedback => ApplicationStatus::WaitingFeedback,
-                default => ApplicationStatus::Interview,
-            };
-
-            $jobApplication->forceFill([
-                'status' => $status,
-                'next_step' => $status->nextStep(),
-                'next_action_at' => $status === ApplicationStatus::Interview
-                    ? $interview->interview_at->toDateString()
-                    : null,
-            ])->save();
-        });
-
-        static::updated(function (Interview $interview): void {
-            if (
-                ! $interview->wasChanged('result')
-                || ! in_array($interview->result, [
-                    InterviewResult::WaitingFeedback,
-                    InterviewResult::Rejected,
-                ], true)
-            ) {
-                return;
-            }
-
-            $jobApplication = $interview->jobApplication;
-
-            if (
-                $jobApplication === null
-                || $interview->interview_at === null
-            ) {
-                return;
-            }
-
-            if (in_array($jobApplication->status, [
-                ApplicationStatus::Rejected,
-                ApplicationStatus::Hired,
-                ApplicationStatus::TechnicalTest,
-            ], true)) {
-                return;
-            }
-
-            $timeline = app(ApplicationTimelineService::class);
-
-            if ($timeline->hasNewerActivity(
-                $jobApplication,
-                $interview->interview_at,
-                $interview,
-            )) {
-                return;
-            }
-
-            $status = $interview->result === InterviewResult::Rejected
-                ? ApplicationStatus::Rejected
-                : ApplicationStatus::WaitingFeedback;
-
-            $jobApplication->forceFill([
-                'status' => $status,
-                'next_step' => $status->nextStep(),
-                'next_action_at' => null,
-            ])->save();
         });
     }
 
@@ -176,5 +91,52 @@ class Interview extends Model
     public function events(): HasMany
     {
         return $this->hasMany(JobApplicationEvent::class);
+    }
+
+    public function history(): HasMany
+    {
+        return $this->hasMany(InterviewEvent::class);
+    }
+
+    public function getPlanningDate(): ?Carbon
+    {
+        return match ($this->scheduling_type) {
+            InterviewSchedulingType::Scheduled => $this->interview_at,
+            InterviewSchedulingType::Asynchronous => $this->deadline_at,
+            default => $this->interview_at,
+        };
+    }
+
+    public function isPendingCompletion(): bool
+    {
+        return $this->status->isPendingCompletion();
+    }
+
+    public function scopePendingCompletion(Builder $query): Builder
+    {
+        return $query->whereIn('status', [
+            InterviewStatus::Confirmed->value,
+            InterviewStatus::InProgress->value,
+        ]);
+    }
+
+    public function scopeUpcoming(Builder $query): Builder
+    {
+        $now = now();
+
+        return $this->scopePendingCompletion($query)
+            ->where(function (Builder $query) use ($now): void {
+                $query
+                    ->where(function (Builder $query) use ($now): void {
+                        $query
+                            ->where('scheduling_type', InterviewSchedulingType::Scheduled->value)
+                            ->where('interview_at', '>=', $now);
+                    })
+                    ->orWhere(function (Builder $query) use ($now): void {
+                        $query
+                            ->where('scheduling_type', InterviewSchedulingType::Asynchronous->value)
+                            ->where('deadline_at', '>=', $now);
+                    });
+            });
     }
 }

@@ -3,6 +3,7 @@
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
@@ -14,6 +15,7 @@ use App\Models\JobApplication;
 use App\Models\JobApplicationEvent;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
+use Filament\Forms\Components\Select;
 use Illuminate\Support\Carbon;
 use Livewire\Livewire;
 
@@ -235,6 +237,8 @@ test('it preserves a historical legacy source status when editing event details'
 test('it resolves the previous status from assessment reception when changing the event date', function () {
     $application = createEventRelationManagerApplication();
 
+    Carbon::setTestNow('2026-12-15 18:00:00');
+
     $assessment = $application->technicalAssessments()->make([
         'test_type' => TechnicalAssessmentType::AtHome,
         'direction' => TechnicalAssessmentDirection::Received,
@@ -273,6 +277,8 @@ test('it resolves the previous status from assessment reception when changing th
 
 test('it resolves the previous status from assessment completion when changing the event date', function () {
     $application = createEventRelationManagerApplication();
+
+    Carbon::setTestNow('2026-12-15 18:00:00');
 
     $assessment = $application->technicalAssessments()->make([
         'test_type' => TechnicalAssessmentType::AtHome,
@@ -319,13 +325,14 @@ test('it resolves the previous status from assessment completion when changing t
         ->toBe(ApplicationStatus::Hired);
 });
 
-test('it ignores cancelled activities when resolving the previous status in the form', function () {
+test('it does not infer a transition from cancelled interview planning or cancelled assessments', function () {
     $application = createEventRelationManagerApplication();
 
     $interview = $application->interviews()->make([
         'interview_at' => '2026-12-15 15:00:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Cancelled,
+        'status' => InterviewStatus::Cancelled,
+        'result' => InterviewResult::Pending,
     ]);
 
     $interview->saveQuietly();
@@ -354,6 +361,8 @@ test('it ignores cancelled activities when resolving the previous status in the 
 
 test('it clears the previous status when no historical transition can be resolved', function () {
     $application = createEventRelationManagerApplication();
+
+    Carbon::setTestNow('2026-12-15 18:00:00');
 
     $application->events()->create([
         'type' => JobApplicationEventType::ManualNote,
@@ -391,6 +400,8 @@ test('it clears the previous status when no historical transition can be resolve
 
 test('it excludes the event being edited when resolving the previous status', function () {
     $application = createEventRelationManagerApplication();
+
+    Carbon::setTestNow('2026-12-15 18:00:00');
 
     $event = $application->events()->make([
         'type' => JobApplicationEventType::StatusChanged,
@@ -470,8 +481,10 @@ test('it initializes the previous status from the current application when no ne
         ->toBe('2026-12-15 10:00:00');
 });
 
-test('it initializes the previous status chronologically when newer activity exists', function () {
+test('it resolves the previous status chronologically when newer activity exists', function () {
     $application = createEventRelationManagerApplication();
+
+    Carbon::setTestNow('2026-12-15 12:00:00');
 
     $previousEvent = $application->events()->make([
         'type' => JobApplicationEventType::StatusChanged,
@@ -502,6 +515,7 @@ test('it initializes the previous status chronologically when newer activity exi
         'pageClass' => EditJobApplication::class,
     ])
         ->mountAction(TestAction::make('create')->table())
+        ->fillForm(['occurred_at' => '2026-12-15 10:00:00'])
         ->assertActionDataSet([
             'status_from' => ApplicationStatus::Sent->value,
         ])
@@ -529,8 +543,10 @@ test('it initializes the previous status chronologically when newer activity exi
         ->toBe('2026-12-20');
 });
 
-test('it initializes the previous status as null when historical status cannot be resolved', function () {
+test('it resolves the previous status as null when historical status cannot be resolved', function () {
     $application = createEventRelationManagerApplication();
+
+    Carbon::setTestNow('2026-12-15 12:00:00');
 
     $newerEvent = $application->events()->make([
         'type' => JobApplicationEventType::StatusChanged,
@@ -546,6 +562,7 @@ test('it initializes the previous status as null when historical status cannot b
         'pageClass' => EditJobApplication::class,
     ])
         ->mountAction(TestAction::make('create')->table())
+        ->fillForm(['occurred_at' => '2026-12-15 10:00:00'])
         ->assertActionDataSet([
             'status_from' => null,
         ])
@@ -611,11 +628,16 @@ test('it displays the communication channel according to the event type', functi
     $component = Livewire::test(EventsRelationManager::class, [
         'ownerRecord' => $application,
         'pageClass' => EditJobApplication::class,
-    ])
-        ->mountAction(TestAction::make('create')->table())
-        ->fillForm([
-            'type' => $type->value,
-        ]);
+    ]);
+
+    if ($type->isInterviewEvent()) {
+        $event = createProtectedRelationManagerEvent($application, $type);
+
+        $component->mountAction(TestAction::make('view')->table($event));
+    } else {
+        $component->mountAction(TestAction::make('create')->table())
+            ->fillForm(['type' => $type->value]);
+    }
 
     if ($visible) {
         $component->assertFormFieldIsVisible('communication_channel');
@@ -1004,4 +1026,141 @@ test('it displays the communication channel in the events table', function () {
             CommunicationChannel::Linkedin->label(),
             record: $event,
         );
+});
+
+function createProtectedRelationManagerEvent(
+    JobApplication $application,
+    JobApplicationEventType $type,
+    bool $linked = true,
+): JobApplicationEvent {
+    $interview = $linked ? $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'interview_at' => '2026-12-18 11:00:00',
+    ]) : null;
+
+    return $application->events()->create([
+        'interview_id' => $interview?->getKey(),
+        'type' => $type,
+        'occurred_at' => now(),
+        'title' => 'Protected interview event',
+    ]);
+}
+
+dataset('protected interview relation event types', [
+    JobApplicationEventType::InterviewScheduled,
+    JobApplicationEventType::InterviewRegistered,
+    JobApplicationEventType::InterviewRescheduled,
+    JobApplicationEventType::InterviewDeadlineChanged,
+    JobApplicationEventType::InterviewCompleted,
+    JobApplicationEventType::InterviewResultReceived,
+    JobApplicationEventType::InterviewCancelled,
+]);
+
+test('it excludes automatically managed interview event types from the creation selector', function () {
+    $application = createEventRelationManagerApplication();
+
+    $expected = collect(JobApplicationEventType::cases())
+        ->reject(fn (JobApplicationEventType $type): bool => $type->isInterviewEvent())
+        ->mapWithKeys(fn (JobApplicationEventType $type): array => [$type->value => $type->label()])
+        ->all();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->assertFormFieldExists('type', fn (Select $field): bool => $field->getOptions() === $expected);
+});
+
+test('it rejects manually creating an automatically managed interview event', function (JobApplicationEventType $type) {
+    $application = createEventRelationManagerApplication();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(TestAction::make('create')->table(), data: [
+            'type' => $type->value,
+            'title' => 'Invalid manual interview event',
+            'occurred_at' => now()->toDateTimeString(),
+        ])
+        ->assertHasFormErrors(['type']);
+
+    expect($application->events()->count('*'))->toBe(0);
+})->with('protected interview relation event types');
+
+test('it protects interview events while allowing consultation', function (JobApplicationEventType $type, bool $linked) {
+    $application = createEventRelationManagerApplication();
+    $event = createProtectedRelationManagerEvent($application, $type, $linked);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->assertCanSeeTableRecords([$event])
+        ->assertActionVisible(TestAction::make('view')->table($event))
+        ->assertActionHidden(TestAction::make('edit')->table($event))
+        ->assertActionHidden(TestAction::make('delete')->table($event));
+})->with('protected interview relation event types')->with([true, false]);
+
+test('it rejects converting a manual event into an automatically managed interview event', function (JobApplicationEventType $type) {
+    $application = createEventRelationManagerApplication();
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Manual note',
+    ]);
+    $original = $event->refresh()->getAttributes();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(TestAction::make('edit')->table($event), data: [
+            'type' => $type->value,
+        ])
+        ->assertHasFormErrors(['type']);
+
+    expect($event->refresh()->getAttributes())->toBe($original);
+})->with('protected interview relation event types');
+
+test('it prevents selecting protected interview events for bulk deletion', function () {
+    $application = createEventRelationManagerApplication();
+    $protected = createProtectedRelationManagerEvent($application, JobApplicationEventType::InterviewScheduled);
+    $manual = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Manual note',
+    ]);
+
+    $component = Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ]);
+
+    $table = $component->instance()->getTable();
+
+    expect($table->isRecordSelectable($protected))->toBeFalse()
+        ->and($table->isRecordSelectable($manual))->toBeTrue();
+});
+
+test('it permits bulk deletion of manual events without deleting protected interview events', function () {
+    $application = createEventRelationManagerApplication();
+    $protected = createProtectedRelationManagerEvent($application, JobApplicationEventType::InterviewScheduled);
+    $manual = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Manual note',
+    ]);
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->selectTableRecords([$manual])
+        ->callAction(TestAction::make('delete')->table()->bulk())
+        ->assertHasNoFormErrors();
+
+    expect($application->events()->whereKey($manual->getKey())->exists())->toBeFalse()
+        ->and($application->events()->whereKey($protected->getKey())->exists())->toBeTrue();
 });

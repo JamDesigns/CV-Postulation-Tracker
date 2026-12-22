@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Enums\ApplicationStatus;
-use App\Enums\InterviewResult;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Models\Interview;
@@ -96,6 +95,7 @@ class ApplicationTimelineService
             $application,
             $referenceAt,
             $excludedRecord,
+            untilAt: now(),
         )) {
             return $application->status;
         }
@@ -125,23 +125,26 @@ class ApplicationTimelineService
         ?Model $excludedRecord,
     ): Collection {
         $query = $application->events()
-            ->whereNotNull('occurred_at')
-            ->where(function ($query): void {
-                $query->where('type', '!=', JobApplicationEventType::InterviewScheduled->value)
-                    ->orWhereDoesntHave('interview', function ($query): void {
-                        $query->where('result', InterviewResult::Cancelled->value);
-                    });
-            });
+            ->whereNotNull('occurred_at');
 
         if ($excludedRecord instanceof JobApplicationEvent && $excludedRecord->exists) {
             $query->where('id', '!=', $excludedRecord->getKey());
         }
 
         if ($excludedRecord instanceof Interview && $excludedRecord->exists) {
-            $query->where(function ($query) use ($excludedRecord): void {
+            $interviewEventTypes = collect(JobApplicationEventType::cases())
+                ->filter(
+                    fn (JobApplicationEventType $type): bool => $type->isInterviewEvent(),
+                )
+                ->map(
+                    fn (JobApplicationEventType $type): string => $type->value,
+                )
+                ->all();
+
+            $query->where(function ($query) use ($excludedRecord, $interviewEventTypes): void {
                 $query->whereNull('interview_id')
                     ->orWhere('interview_id', '!=', $excludedRecord->getKey())
-                    ->orWhere('type', '!=', JobApplicationEventType::InterviewScheduled->value);
+                    ->orWhereNotIn('type', $interviewEventTypes);
             });
         }
 
@@ -160,8 +163,7 @@ class ApplicationTimelineService
         ?Model $excludedRecord,
     ): Collection {
         $query = $application->interviews()
-            ->whereNotNull('interview_at')
-            ->where('result', '!=', InterviewResult::Cancelled->value);
+            ->with(['history', 'events']);
 
         if (
             $excludedRecord instanceof Interview
@@ -170,18 +172,88 @@ class ApplicationTimelineService
             $query->where('id', '!=', $excludedRecord->getKey());
         }
 
-        return $query->get()->map(
-            fn (Interview $interview): array => [
-                'source' => 'interview',
-                'id' => $interview->getKey(),
-                'sequence' => 1,
-                'date' => $interview->interview_at,
-                'status' => match ($interview->result) {
-                    InterviewResult::Rejected => ApplicationStatus::Rejected,
-                    InterviewResult::WaitingFeedback => ApplicationStatus::WaitingFeedback,
-                    default => ApplicationStatus::Interview,
-                },
-            ],
+        return $query->get()->flatMap(
+            function (Interview $interview): array {
+                $activities = [];
+
+                $generalEvents = $interview->events
+                    ->filter(
+                        fn (JobApplicationEvent $event): bool => $event->isInterviewLifecycleEvent(),
+                    );
+
+                if ($interview->history->isNotEmpty()) {
+                    foreach ($interview->history as $historyEvent) {
+                        $hasGeneralEvent = $generalEvents->contains(
+                            fn (JobApplicationEvent $event): bool => $event->occurred_at !== null
+                                && $event->occurred_at->equalTo(
+                                    $historyEvent->occurred_at,
+                                ),
+                        );
+
+                        if ($hasGeneralEvent) {
+                            continue;
+                        }
+
+                        $activities[] = [
+                            'source' => 'interview',
+                            'id' => $interview->getKey(),
+                            'sequence' => $historyEvent->getKey(),
+                            'date' => $historyEvent->occurred_at,
+                            'status' => null,
+                        ];
+                    }
+
+                    return $activities;
+                }
+
+                $registeredAt = $interview->received_at
+                    ?? $interview->created_at;
+
+                if (
+                    $registeredAt !== null
+                    && $generalEvents->isEmpty()
+                ) {
+                    $activities[] = [
+                        'source' => 'interview',
+                        'id' => $interview->getKey(),
+                        'sequence' => 1,
+                        'date' => $registeredAt,
+                        'status' => null,
+                    ];
+                }
+
+                $effectiveDates = [
+                    2 => $interview->started_at,
+                    3 => $interview->finished_at,
+                    4 => $interview->result_communicated_at,
+                    5 => $interview->cancelled_at,
+                ];
+
+                foreach ($effectiveDates as $sequence => $date) {
+                    if ($date === null) {
+                        continue;
+                    }
+
+                    $hasGeneralEvent = $generalEvents->contains(
+                        fn (JobApplicationEvent $event): bool => $event->occurred_at !== null
+                            && $event->occurred_at->equalTo($date),
+                    );
+
+                    if ($hasGeneralEvent) {
+                        continue;
+                    }
+
+                    $activities[] = [
+                        'source' => 'interview',
+                        'id' => $interview->getKey(),
+                        'sequence' => $sequence,
+                        'date' => $date,
+                        'status' => null,
+                    ];
+                }
+
+                return $activities;
+            },
         );
     }
 

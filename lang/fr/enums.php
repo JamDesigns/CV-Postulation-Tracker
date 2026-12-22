@@ -70,14 +70,40 @@ return [
         'phone' => 'Téléphonique',
         'video_call' => 'Visioconférence',
         'in_person' => 'En présentiel',
+        'digital' => 'Numérique',
+    ],
+
+    'interview_scheduling_type' => [
+        'scheduled' => 'Planifié',
+        'asynchronous' => 'Asynchrone',
+    ],
+
+    'interview_status' => [
+        'confirmed' => 'Confirmé',
+        'in_progress' => 'En cours',
+        'completed' => 'Réalisé',
+        'waiting_feedback' => 'En attente de retour',
+        'finished' => 'Terminé',
+        'cancelled' => 'Annulé',
     ],
 
     'interview_result' => [
         'pending' => 'En attente',
         'passed' => 'Réussi',
         'rejected' => 'Rejeté',
+    ],
+
+    'interview_event_type' => [
+        'registered' => 'Entretien enregistré',
+        'rescheduled' => 'Entretien reprogrammé',
+        'deadline_changed' => 'Date limite modifiée',
+        'started' => 'Entretien commencé',
+        'completed' => 'Entretien réalisé',
         'waiting_feedback' => 'En attente de retour',
-        'cancelled' => 'Annulé',
+        'result_received' => 'Résultat reçu',
+        'cancelled' => 'Entretien annulé',
+        'comment_added' => 'Commentaire ajouté',
+        'details_updated' => 'Détails mis à jour',
     ],
 
     'technical_assessment_type' => [

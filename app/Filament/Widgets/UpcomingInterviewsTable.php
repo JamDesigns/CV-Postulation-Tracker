@@ -2,13 +2,16 @@
 
 namespace App\Filament\Widgets;
 
-use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Filament\Resources\JobApplications\JobApplicationResource;
 use App\Models\Interview;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Widgets\TableWidget;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
 
 class UpcomingInterviewsTable extends TableWidget
 {
@@ -24,9 +27,12 @@ class UpcomingInterviewsTable extends TableWidget
             ->query(
                 Interview::query()
                     ->with('jobApplication.company')
-                    ->where('interview_at', '>=', now())
-                    ->where('result', '=', InterviewResult::Pending->value, 'and')
-                    ->orderBy('interview_at')
+                    ->upcoming()
+            )
+            ->defaultSort(
+                fn (Builder $query): Builder => $query
+                    ->orderByRaw('COALESCE(interview_at, deadline_at) ASC')
+                    ->orderBy('id', 'asc'),
             )
             ->recordUrl(
                 fn (Interview $record): ?string => $record->jobApplication
@@ -48,27 +54,47 @@ class UpcomingInterviewsTable extends TableWidget
                     ->searchable()
                     ->sortable(),
 
-                TextColumn::make('interview_at')
-                    ->label(__('dashboard.widgets.upcoming_interviews.date'))
+                TextColumn::make('scheduling_type')
+                    ->label(__('interviews.fields.scheduling_type'))
+                    ->formatStateUsing(fn (InterviewSchedulingType|string|null $state): ?string => $state instanceof InterviewSchedulingType
+                            ? $state->label()
+                            : InterviewSchedulingType::tryFrom($state ?? '')?->label() ?? $state)
+                    ->badge()
+                    ->placeholder('-'),
+
+                TextColumn::make('planning_date')
+                    ->label(__('dashboard.widgets.upcoming_interviews.planning_date'))
+                    ->state(
+                        fn (Interview $record): ?Carbon => $record->getPlanningDate(),
+                    )
                     ->dateTime('d/m/Y H:i')
-                    ->sortable(),
+                    ->sortable(
+                        query: fn (Builder $query, string $direction): Builder => $query->orderByRaw(
+                            'COALESCE(interview_at, deadline_at) '
+                            .($direction === 'desc' ? 'DESC' : 'ASC'),
+                        ),
+                    )
+                    ->placeholder('-')
+                    ->wrapHeader(),
 
                 TextColumn::make('interview_type')
                     ->label(__('dashboard.widgets.upcoming_interviews.type'))
                     ->formatStateUsing(fn (InterviewType|string|null $state): ?string => $state instanceof InterviewType
                             ? $state->label()
-                            : InterviewType::tryFrom((string) $state)?->label() ?? $state)
-                    ->badge(),
-
-                TextColumn::make('result')
-                    ->label(__('dashboard.widgets.upcoming_interviews.result'))
-                    ->formatStateUsing(fn (InterviewResult|string|null $state): ?string => $state instanceof InterviewResult
-                            ? $state->label()
-                            : InterviewResult::tryFrom((string) $state)?->label() ?? $state)
+                            : InterviewType::tryFrom($state ?? '')?->label() ?? $state)
                     ->badge()
-                    ->color(fn (InterviewResult|string|null $state): string => $state instanceof InterviewResult
+                    ->placeholder('-'),
+
+                TextColumn::make('status')
+                    ->label(__('interviews.fields.status'))
+                    ->formatStateUsing(fn (InterviewStatus|string|null $state): ?string => $state instanceof InterviewStatus
+                            ? $state->label()
+                            : InterviewStatus::tryFrom($state ?? '')?->label() ?? $state)
+                    ->badge()
+                    ->color(fn (InterviewStatus|string|null $state): string => $state instanceof InterviewStatus
                             ? $state->color()
-                            : InterviewResult::tryFrom((string) $state)?->color() ?? 'info'),
+                            : InterviewStatus::tryFrom($state ?? '')?->color() ?? 'gray')
+                    ->placeholder('-'),
 
                 TextColumn::make('people')
                     ->label(__('dashboard.widgets.upcoming_interviews.people'))

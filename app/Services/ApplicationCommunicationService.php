@@ -39,6 +39,7 @@ class ApplicationCommunicationService
             $application->status->value,
             $application->next_step,
             $application->next_action_at?->toDateString(),
+            $application->follow_up_interview_id,
         ]));
     }
 
@@ -154,7 +155,17 @@ class ApplicationCommunicationService
                     }
 
                     if ($attributes !== []) {
-                        $application->forceFill($attributes)->save();
+                        $application->forceFill($attributes);
+
+                        if ($application->isDirty([
+                            'status',
+                            'next_step',
+                            'next_action_at',
+                        ])) {
+                            $application->clearInterviewFollowUp();
+                        }
+
+                        $application->save();
                     }
 
                     $nextActionAt = $application->next_action_at;

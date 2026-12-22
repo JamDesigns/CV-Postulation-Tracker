@@ -3,6 +3,7 @@
 use App\Enums\ApplicationStatus;
 use App\Enums\CommunicationChannel;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Models\JobApplication;
@@ -835,6 +836,306 @@ test('it rolls back application changes when event persistence fails', function 
     } finally {
         $connection->unprepared(
             'DROP TRIGGER IF EXISTS fail_communication_event_insert'
+        );
+    }
+});
+
+function createCommunicationApplicationWithInterviewFollowUp(): JobApplication
+{
+    $application = createCommunicationApplication(
+        ApplicationStatus::Interview,
+    );
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Technical,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => now(),
+        'interview_at' => '2026-08-15 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-08-15',
+    );
+
+    return $application->refresh();
+}
+
+test('it preserves interview follow up ownership when registering a communication without follow up changes', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $originalSnapshot = $service->followUpSnapshot($application);
+    $interviewId = $application->follow_up_interview_id;
+    $eventCount = $application->events()->count('*');
+
+    $service->register(
+        $application,
+        communicationData($application),
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($service->followUpSnapshot($application))
+        ->toBe($originalSnapshot)
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount + 1);
+});
+
+test('it preserves interview follow up ownership when submitted follow up values remain unchanged', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $originalSnapshot = $service->followUpSnapshot($application);
+    $interviewId = $application->follow_up_interview_id;
+
+    $service->register(
+        $application,
+        communicationData($application, [
+            'next_step' => $application->next_step,
+            'next_action_at' => $application->next_action_at?->toDateString(),
+        ]),
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($service->followUpSnapshot($application))
+        ->toBe($originalSnapshot);
+});
+
+test('it clears interview follow up ownership when communication follow up values change', function (
+    array $changes,
+) {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $eventCount = $application->events()->count('*');
+
+    $service->register(
+        $application,
+        communicationData($application, $changes),
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount + 1);
+
+    if (array_key_exists('status_to', $changes)) {
+        expect($application->status)
+            ->toBe(ApplicationStatus::from($changes['status_to']));
+    }
+
+    if (array_key_exists('next_step', $changes)) {
+        expect($application->next_step)
+            ->toBe($changes['next_step']);
+    }
+
+    if (array_key_exists('next_action_at', $changes)) {
+        expect($application->next_action_at?->toDateString())
+            ->toBe($changes['next_action_at']);
+    }
+})->with([
+    'status changed' => [[
+        'status_to' => ApplicationStatus::WaitingFeedback->value,
+    ]],
+    'next step changed' => [[
+        'next_step' => 'Contact recruiter',
+    ]],
+    'next action date changed' => [[
+        'next_action_at' => '2026-08-25',
+    ]],
+    'next step cleared' => [[
+        'next_step' => null,
+    ]],
+    'next action date cleared' => [[
+        'next_action_at' => null,
+    ]],
+    'all follow up values changed' => [[
+        'status_to' => ApplicationStatus::TechnicalTest->value,
+        'next_step' => 'Complete technical assessment',
+        'next_action_at' => '2026-08-28',
+    ]],
+]);
+
+test('it preserves interview follow up ownership when registering a historical communication', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    Carbon::setTestNow('2026-08-05 10:00:00');
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Recent independent activity',
+    ]);
+
+    $application->refresh();
+
+    $originalSnapshot = $service->followUpSnapshot($application);
+    $interviewId = $application->follow_up_interview_id;
+
+    expect($service->isHistorical(
+        $application,
+        Carbon::parse('2026-08-03 10:00:00'),
+    ))->toBeTrue();
+
+    $event = $service->register(
+        $application,
+        communicationData($application, [
+            'occurred_at' => '2026-08-03 10:00:00',
+            'next_step' => 'Historical next step',
+            'next_action_at' => '2026-08-10',
+        ]),
+    );
+
+    $application->refresh();
+
+    expect($application->follow_up_interview_id)
+        ->toBe($interviewId)
+        ->and($service->followUpSnapshot($application))
+        ->toBe($originalSnapshot)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull();
+});
+
+test('it detects stale communication data when interview follow up ownership changes independently', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $data = communicationData($application, [
+        'next_step' => 'Stale communication follow up',
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    $originalStatus = $application->status;
+    $originalNextStep = $application->next_step;
+    $originalNextActionAt = $application->next_action_at?->toDateString();
+
+    $application->clearInterviewFollowUp();
+    $application->save();
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe($originalStatus)
+        ->and($application->next_step)
+        ->toBe($originalNextStep)
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($originalNextActionAt)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull();
+
+    $expectedSnapshot = $service->followUpSnapshot($application);
+    $eventCount = $application->events()->count('*');
+
+    try {
+        $service->register($application, $data);
+
+        $this->fail('Expected a validation exception.');
+    } catch (ValidationException $exception) {
+        expect($exception->errors())->toBe([
+            'next_step' => [
+                __('job-applications.validation.stale_follow_up'),
+            ],
+        ]);
+    }
+
+    expect($service->followUpSnapshot($application->refresh()))
+        ->toBe($expectedSnapshot)
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount);
+});
+
+test('it detects stale communication data when interview follow up ownership is transferred', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $data = communicationData($application, [
+        'next_step' => 'Stale communication follow up',
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    $secondInterview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => now(),
+        'interview_at' => '2026-08-15 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $secondInterview,
+        $application->status,
+        $application->next_step,
+        $application->next_action_at?->toDateString(),
+    );
+
+    $application->refresh();
+
+    $expectedSnapshot = $service->followUpSnapshot($application);
+    $eventCount = $application->events()->count('*');
+
+    expect(fn () => $service->register(
+        $application,
+        $data,
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBe($secondInterview->getKey())
+        ->and($service->followUpSnapshot($application))
+        ->toBe($expectedSnapshot)
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount);
+});
+
+test('it preserves interview follow up ownership when communication event persistence fails', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $originalSnapshot = $service->followUpSnapshot($application);
+    $interviewId = $application->follow_up_interview_id;
+    $eventCount = $application->events()->count('*');
+
+    $connection = $application->getConnection();
+
+    $connection->unprepared(
+        "CREATE TEMP TRIGGER fail_interview_follow_up_communication_insert
+        BEFORE INSERT ON job_application_events
+        BEGIN
+            SELECT RAISE(ABORT, 'Forced communication event failure');
+        END"
+    );
+
+    try {
+        expect(fn () => $service->register(
+            $application,
+            communicationData($application, [
+                'status_to' => ApplicationStatus::WaitingFeedback->value,
+                'next_step' => 'Updated communication follow up',
+                'next_action_at' => '2026-08-25',
+            ]),
+        ))->toThrow(QueryException::class);
+
+        $application->refresh();
+
+        expect($application->follow_up_interview_id)
+            ->toBe($interviewId)
+            ->and($service->followUpSnapshot($application))
+            ->toBe($originalSnapshot)
+            ->and($application->events()->count('*'))
+            ->toBe($eventCount);
+    } finally {
+        $connection->unprepared(
+            'DROP TRIGGER IF EXISTS fail_interview_follow_up_communication_insert'
         );
     }
 });

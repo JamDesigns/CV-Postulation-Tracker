@@ -1,7 +1,10 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewEventType;
 use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
@@ -15,7 +18,7 @@ use App\Services\ApplicationTimelineService;
 use Illuminate\Support\Carbon;
 
 beforeEach(function (): void {
-    Carbon::setTestNow('2026-12-01 09:00:00');
+    Carbon::setTestNow('2026-12-10 09:00:00');
 });
 
 afterEach(function (): void {
@@ -53,9 +56,12 @@ function createTimelineInterview(
     JobApplication $application,
     ?string $interviewAt,
     InterviewResult $result = InterviewResult::Pending,
+    InterviewStatus $status = InterviewStatus::Confirmed,
 ): Interview {
     $interview = $application->interviews()->make([
         'interview_at' => $interviewAt,
+        'received_at' => $interviewAt ?? '2026-12-01 09:00:00',
+        'status' => $status,
         'interview_type' => InterviewType::Hr,
         'result' => $result,
     ]);
@@ -175,11 +181,11 @@ test('it uses the creation date when an assessment reception date is missing', f
 
     expect($service->hasNewerActivity(
         $application,
-        Carbon::parse('2026-12-01 08:00:00'),
+        Carbon::parse('2026-12-10 08:00:00'),
     ))->toBeTrue()
         ->and($service->previousStatus(
             $application,
-            Carbon::parse('2026-12-01 10:00:00'),
+            Carbon::parse('2026-12-10 10:00:00'),
         ))->toBe(ApplicationStatus::TechnicalTest);
 });
 
@@ -210,13 +216,14 @@ test('it does not treat an equal activity date as newer', function () {
     ))->toBeFalse();
 });
 
-test('it ignores cancelled interviews and assessments', function () {
+test('it preserves cancelled interview activity but ignores cancelled assessments', function () {
     $application = createTimelineApplication();
 
     createTimelineInterview(
         $application,
         '2026-12-06 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewResult::Pending,
+        InterviewStatus::Cancelled,
     );
 
     createTimelineAssessment(
@@ -230,14 +237,14 @@ test('it ignores cancelled interviews and assessments', function () {
     expect($service->hasNewerActivity(
         $application,
         Carbon::parse('2026-12-05 10:00:00'),
-    ))->toBeFalse()
+    ))->toBeTrue()
         ->and($service->previousStatus(
             $application,
             Carbon::parse('2026-12-08 10:00:00'),
         ))->toBeNull();
 });
 
-test('it ignores interviews without a scheduled date', function () {
+test('it detects reception activity for interviews without a scheduled date', function () {
     $application = createTimelineApplication();
 
     createTimelineInterview($application, null);
@@ -247,7 +254,7 @@ test('it ignores interviews without a scheduled date', function () {
     expect($service->hasNewerActivity(
         $application,
         Carbon::parse('2026-12-01 08:00:00'),
-    ))->toBeFalse()
+    ))->toBeTrue()
         ->and($service->previousStatus(
             $application,
             Carbon::parse('2026-12-05 10:00:00'),
@@ -417,9 +424,8 @@ test('it ignores events without a destination when resolving previous status', f
     ))->toBe(ApplicationStatus::Sent);
 });
 
-test('it derives previous status from an interview result', function (
+test('it does not derive previous application status from an interview result', function (
     InterviewResult $result,
-    ApplicationStatus $expectedStatus,
 ) {
     $application = createTimelineApplication();
 
@@ -434,25 +440,8 @@ test('it derives previous status from an interview result', function (
     expect($service->previousStatus(
         $application,
         Carbon::parse('2026-12-05 10:00:00'),
-    ))->toBe($expectedStatus);
-})->with([
-    'pending' => [
-        InterviewResult::Pending,
-        ApplicationStatus::Interview,
-    ],
-    'passed' => [
-        InterviewResult::Passed,
-        ApplicationStatus::Interview,
-    ],
-    'waiting feedback' => [
-        InterviewResult::WaitingFeedback,
-        ApplicationStatus::WaitingFeedback,
-    ],
-    'rejected' => [
-        InterviewResult::Rejected,
-        ApplicationStatus::Rejected,
-    ],
-]);
+    ))->toBeNull();
+})->with(InterviewResult::cases());
 
 test('it distinguishes assessment reception from completion', function () {
     $application = createTimelineApplication();
@@ -506,7 +495,7 @@ test('it selects the latest transition across all activity sources', function ()
         ->and($service->previousStatus(
             $application,
             Carbon::parse('2026-12-05 10:00:00'),
-        ))->toBe(ApplicationStatus::Interview)
+        ))->toBe(ApplicationStatus::Sent)
         ->and($service->previousStatus(
             $application,
             Carbon::parse('2026-12-07 10:00:00'),
@@ -584,7 +573,7 @@ test('it prioritizes an explicit event transition over other sources at the same
     ))->toBe(ApplicationStatus::Responded);
 });
 
-test('it returns null for conflicting transitions from different sources at the same date', function () {
+test('it uses assessment transitions when interview activity has no destination status', function () {
     $application = createTimelineApplication();
 
     createTimelineInterview(
@@ -602,16 +591,17 @@ test('it returns null for conflicting transitions from different sources at the 
     expect($service->previousStatus(
         $application,
         Carbon::parse('2026-12-06 10:00:00'),
-    ))->toBeNull();
+    ))->toBe(ApplicationStatus::TechnicalTest);
 });
 
-test('it resolves matching transitions from different sources at the same date', function () {
+test('it preserves assessment completion alongside interview activity', function () {
     $application = createTimelineApplication();
 
     createTimelineInterview(
         $application,
         '2026-12-05 10:00:00',
-        InterviewResult::WaitingFeedback,
+        InterviewResult::Pending,
+        InterviewStatus::WaitingFeedback,
     );
 
     createTimelineAssessment(
@@ -835,7 +825,7 @@ test('it prioritizes the highest assessment identifier before its internal seque
     ))->toBe(ApplicationStatus::TechnicalTest);
 });
 
-test('it uses the highest interview identifier to resolve equal dates', function () {
+test('it does not infer application transitions from interviews with equal dates', function () {
     $application = createTimelineApplication();
 
     createTimelineInterview(
@@ -847,7 +837,8 @@ test('it uses the highest interview identifier to resolve equal dates', function
     $interview = $application->interviews()->make([
         'interview_at' => '2026-12-05 10:00:00',
         'interview_type' => InterviewType::Technical,
-        'result' => InterviewResult::WaitingFeedback,
+        'result' => InterviewResult::Pending,
+        'status' => InterviewStatus::WaitingFeedback,
     ]);
 
     $interview->saveQuietly();
@@ -857,7 +848,7 @@ test('it uses the highest interview identifier to resolve equal dates', function
     expect($service->previousStatus(
         $application,
         Carbon::parse('2026-12-06 10:00:00'),
-    ))->toBe(ApplicationStatus::WaitingFeedback);
+    ))->toBeNull();
 });
 
 test('it excludes the scheduled event linked to the interview being processed', function () {
@@ -977,7 +968,6 @@ test('it preserves other event types linked to the interview being processed', f
     'manual note' => [JobApplicationEventType::ManualNote],
     'communication sent' => [JobApplicationEventType::CommunicationSent],
     'communication received' => [JobApplicationEventType::CommunicationReceived],
-    'interview completed' => [JobApplicationEventType::InterviewCompleted],
     'status changed' => [JobApplicationEventType::StatusChanged],
 ]);
 
@@ -1022,7 +1012,7 @@ test('it preserves the previous transition from another event linked to the excl
 
     $event = $application->events()->make([
         'interview_id' => $interview->getKey(),
-        'type' => JobApplicationEventType::InterviewCompleted,
+        'type' => JobApplicationEventType::StatusChanged,
         'occurred_at' => '2026-12-03 10:00:00',
         'title' => 'Interview completed',
         'status_to' => ApplicationStatus::WaitingFeedback,
@@ -1039,13 +1029,14 @@ test('it preserves the previous transition from another event linked to the excl
     ))->toBe(ApplicationStatus::WaitingFeedback);
 });
 
-test('it ignores the scheduled event linked to a cancelled interview', function () {
+test('it preserves the scheduled event linked to a cancelled interview', function () {
     $application = createTimelineApplication();
 
     $interview = createTimelineInterview(
         $application,
         '2026-12-06 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewResult::Pending,
+        InterviewStatus::Cancelled,
     );
 
     $event = $application->events()->make([
@@ -1062,7 +1053,7 @@ test('it ignores the scheduled event linked to a cancelled interview', function 
     expect($timeline->hasNewerActivity(
         $application,
         Carbon::parse('2026-12-03 10:00:00'),
-    ))->toBeFalse();
+    ))->toBeTrue();
 });
 
 test('it preserves other event types linked to a cancelled interview', function (
@@ -1073,7 +1064,8 @@ test('it preserves other event types linked to a cancelled interview', function 
     $interview = createTimelineInterview(
         $application,
         '2026-12-06 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewResult::Pending,
+        InterviewStatus::Cancelled,
     );
 
     $event = $application->events()->make([
@@ -1128,11 +1120,10 @@ test('it preserves scheduled events linked to non cancelled interviews', functio
 })->with([
     'pending' => InterviewResult::Pending,
     'passed' => InterviewResult::Passed,
-    'waiting feedback' => InterviewResult::WaitingFeedback,
     'rejected' => InterviewResult::Rejected,
 ]);
 
-test('it ignores cancelled interview scheduling transitions when resolving previous status', function () {
+test('it preserves cancelled interview scheduling transitions when resolving previous status', function () {
     $application = createTimelineApplication();
 
     createTimelineEvent(
@@ -1144,7 +1135,8 @@ test('it ignores cancelled interview scheduling transitions when resolving previ
     $interview = createTimelineInterview(
         $application,
         '2026-12-06 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewResult::Pending,
+        InterviewStatus::Cancelled,
     );
 
     $event = $application->events()->make([
@@ -1162,7 +1154,7 @@ test('it ignores cancelled interview scheduling transitions when resolving previ
     expect($timeline->previousStatus(
         $application,
         Carbon::parse('2026-12-07 10:00:00'),
-    ))->toBe(ApplicationStatus::Responded);
+    ))->toBe(ApplicationStatus::Interview);
 });
 
 test('it preserves independent transitions linked to cancelled interviews when resolving previous status', function () {
@@ -1171,7 +1163,8 @@ test('it preserves independent transitions linked to cancelled interviews when r
     $interview = createTimelineInterview(
         $application,
         '2026-12-06 10:00:00',
-        InterviewResult::Cancelled,
+        InterviewResult::Pending,
+        InterviewStatus::Cancelled,
     );
 
     $event = $application->events()->make([
@@ -1191,3 +1184,70 @@ test('it preserves independent transitions linked to cancelled interviews when r
         Carbon::parse('2026-12-07 10:00:00'),
     ))->toBe(ApplicationStatus::WaitingFeedback);
 });
+
+test('it does not treat interview planning dates as effective activity', function () {
+    $application = createTimelineApplication();
+    $interview = createTimelineInterview($application, '2026-12-08 10:00:00');
+    $interview->forceFill([
+        'received_at' => '2026-12-02 10:00:00',
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+    ])->saveQuietly();
+
+    expect(app(ApplicationTimelineService::class)->hasNewerActivity(
+        $application,
+        Carbon::parse('2026-12-05 10:00:00'),
+    ))->toBeFalse();
+});
+
+test('it detects effective interview lifecycle dates without inferring application status', function (string $field) {
+    $application = createTimelineApplication();
+    $interview = createTimelineInterview($application, '2026-12-02 10:00:00');
+    $interview->forceFill([$field => '2026-12-06 10:00:00'])->saveQuietly();
+    $timeline = app(ApplicationTimelineService::class);
+
+    expect($timeline->hasNewerActivity($application, Carbon::parse('2026-12-05 10:00:00')))
+        ->toBeTrue()
+        ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))
+        ->toBeNull();
+})->with(['started_at', 'finished_at', 'result_communicated_at', 'cancelled_at']);
+
+test('it detects interview history and excludes it when processing that interview', function () {
+    $application = createTimelineApplication();
+    $interview = createTimelineInterview($application, '2026-12-02 10:00:00');
+    $interview->history()->create([
+        'type' => InterviewEventType::Completed,
+        'occurred_at' => '2026-12-06 10:00:00',
+        'status_to' => InterviewStatus::Completed,
+    ]);
+    $timeline = app(ApplicationTimelineService::class);
+    $reference = Carbon::parse('2026-12-05 10:00:00');
+
+    expect($timeline->hasNewerActivity($application, $reference))->toBeTrue()
+        ->and($timeline->hasNewerActivity($application, $reference, $interview))->toBeFalse()
+        ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))->toBeNull();
+});
+
+test('it excludes all general lifecycle events linked to the processed interview', function (JobApplicationEventType $type) {
+    $application = createTimelineApplication();
+    $interview = createTimelineInterview($application, '2026-12-02 10:00:00');
+    $event = $application->events()->make([
+        'interview_id' => $interview->getKey(),
+        'type' => $type,
+        'occurred_at' => '2026-12-06 10:00:00',
+        'title' => 'Interview lifecycle event',
+    ]);
+    $event->saveQuietly();
+    $timeline = app(ApplicationTimelineService::class);
+    $reference = Carbon::parse('2026-12-05 10:00:00');
+
+    expect($timeline->hasNewerActivity($application, $reference))->toBeTrue()
+        ->and($timeline->hasNewerActivity($application, $reference, $interview))->toBeFalse();
+})->with([
+    JobApplicationEventType::InterviewRegistered,
+    JobApplicationEventType::InterviewScheduled,
+    JobApplicationEventType::InterviewRescheduled,
+    JobApplicationEventType::InterviewDeadlineChanged,
+    JobApplicationEventType::InterviewCompleted,
+    JobApplicationEventType::InterviewResultReceived,
+    JobApplicationEventType::InterviewCancelled,
+]);

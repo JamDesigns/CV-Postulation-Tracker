@@ -7,6 +7,7 @@ enum InterviewModality: string
     case Phone = 'phone';
     case VideoCall = 'video_call';
     case InPerson = 'in_person';
+    case Digital = 'digital';
 
     public function label(): string
     {

@@ -3,7 +3,7 @@
 namespace App\Services;
 
 use App\Enums\ApplicationStatus;
-use App\Enums\InterviewResult;
+use App\Enums\InterviewStatus;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Models\JobApplication;
 use Illuminate\Support\Carbon;
@@ -81,8 +81,12 @@ class LegacyApplicationStatusResolver
     ): bool {
         return $application->interviews()
             ->where(function ($query): void {
-                $query->whereNull('result')
-                    ->orWhere('result', '!=', InterviewResult::Cancelled->value);
+                $query->whereNull('status')
+                    ->orWhere(
+                        'status',
+                        '!=',
+                        InterviewStatus::Cancelled->value,
+                    );
             })
             ->where(function ($query) use ($referenceAt): void {
                 $query->where('created_at', '>=', $referenceAt)

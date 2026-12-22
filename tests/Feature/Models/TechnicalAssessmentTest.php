@@ -1,7 +1,8 @@
 <?php
 
 use App\Enums\ApplicationStatus;
-use App\Enums\InterviewResult;
+use App\Enums\InterviewSchedulingType;
+use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
@@ -166,8 +167,13 @@ test('it does not override the application when a newer interview exists', funct
         'status' => ApplicationStatus::Responded,
     ]);
 
+    Carbon::setTestNow('2026-08-22 09:00:00');
+
     $jobApplication->interviews()->create([
-        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => '2026-08-20 09:00:00',
+        'interview_at' => '2026-08-25 10:00:00',
     ]);
 
     $statusBeforeAssessment = $jobApplication->fresh()->status;
@@ -305,8 +311,13 @@ test('it does not override the application when an assessment is finished after 
         'deadline_at' => '2026-08-25 23:59:00',
     ]);
 
+    Carbon::setTestNow('2026-08-22 09:00:00');
+
     $jobApplication->interviews()->create([
-        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => '2026-08-20 09:00:00',
+        'interview_at' => '2026-08-25 10:00:00',
     ]);
 
     $statusBeforeUpdate = $jobApplication->fresh()->status;
@@ -475,7 +486,7 @@ test('it uses the completion date when creating a finished assessment', function
         ->toBeNull();
 });
 
-test('it ignores newer cancelled activities when creating an assessment', function () {
+test('it ignores cancelled assessment activity and later interview planning when creating an assessment', function () {
     $application = JobApplication::query()->create([
         'company_id' => companyId('Assessment Cancelled Activities Company'),
         'job_title' => 'Backend Developer',
@@ -485,7 +496,9 @@ test('it ignores newer cancelled activities when creating an assessment', functi
     $application->interviews()->create([
         'interview_at' => '2026-08-20 10:00:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Cancelled,
+        'status' => InterviewStatus::Cancelled,
+        'received_at' => '2026-08-10 08:00:00',
+        'cancelled_at' => '2026-08-12 09:00:00',
     ]);
 
     $application->technicalAssessments()->create([
@@ -513,7 +526,7 @@ test('it ignores newer cancelled activities when creating an assessment', functi
         ->toBe('2026-08-25');
 });
 
-test('it ignores newer cancelled activities when finishing an assessment', function () {
+test('it ignores cancelled assessment activity and later interview planning when finishing an assessment', function () {
     $application = JobApplication::query()->create([
         'company_id' => companyId('Finished Assessment Cancelled Activities Company'),
         'job_title' => 'Backend Developer',
@@ -531,7 +544,9 @@ test('it ignores newer cancelled activities when finishing an assessment', funct
     $application->interviews()->create([
         'interview_at' => '2026-08-20 10:00:00',
         'interview_type' => InterviewType::Hr,
-        'result' => InterviewResult::Cancelled,
+        'status' => InterviewStatus::Cancelled,
+        'received_at' => '2026-08-10 08:00:00',
+        'cancelled_at' => '2026-08-12 09:00:00',
     ]);
 
     $application->technicalAssessments()->create([
@@ -658,6 +673,22 @@ test('it rolls back technical assessment creation when application synchronizati
         'next_action_at' => '2026-08-18',
     ]);
 
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => '2026-08-10 09:00:00',
+        'interview_at' => '2026-08-25 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-08-25',
+    );
+
+    Carbon::setTestNow('2026-08-22 09:00:00');
+
     $originalAttributes = $application->refresh()->getAttributes();
 
     JobApplication::updating(
@@ -688,6 +719,8 @@ test('it rolls back technical assessment creation when application synchronizati
 
     expect($application->fresh()->getAttributes())
         ->toBe($originalAttributes)
+        ->and($application->fresh()->follow_up_interview_id)
+        ->toBe($interview->getKey())
         ->and($application->technicalAssessments()->count('*'))
         ->toBe(0)
         ->and($application->events()->count('*'))
@@ -746,4 +779,83 @@ test('it rolls back technical assessment completion when application synchroniza
         ->toBe(1)
         ->and($application->events()->count('*'))
         ->toBe(0);
+});
+
+test('it releases interview follow up ownership when a newer assessment is created', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Interview Ownership Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = $application->interviews()->create([
+        'interview_type' => InterviewType::Hr,
+        'scheduling_type' => InterviewSchedulingType::Scheduled,
+        'received_at' => '2026-08-10 09:00:00',
+        'interview_at' => '2026-08-25 10:00:00',
+    ]);
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-08-25',
+    );
+
+    Carbon::setTestNow('2026-08-22 09:00:00');
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-20 09:00:00',
+        'deadline_at' => '2026-08-30 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-08-30');
+});
+
+test('it protects application state when an interview cancellation is newer than an assessment', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Assessment Effective Cancellation Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    Carbon::setTestNow('2026-08-22 09:00:00');
+
+    $application->interviews()->create([
+        'interview_at' => '2026-08-20 10:00:00',
+        'interview_type' => InterviewType::Hr,
+        'status' => InterviewStatus::Cancelled,
+        'received_at' => '2026-08-10 08:00:00',
+        'cancelled_at' => '2026-08-19 09:00:00',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Cancelled,
+        'received_at' => '2026-08-21 09:00:00',
+    ]);
+
+    $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'received_at' => '2026-08-15 09:00:00',
+        'deadline_at' => '2026-08-25 23:59:00',
+    ]);
+
+    $application->refresh();
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::Responded);
 });
