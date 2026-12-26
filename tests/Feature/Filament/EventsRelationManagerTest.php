@@ -630,7 +630,7 @@ test('it displays the communication channel according to the event type', functi
         'pageClass' => EditJobApplication::class,
     ]);
 
-    if ($type->isInterviewEvent()) {
+    if ($type->isAutomaticallyManagedEvent()) {
         $event = createProtectedRelationManagerEvent($application, $type);
 
         $component->mountAction(TestAction::make('view')->table($event));
@@ -653,6 +653,12 @@ test('it displays the communication channel according to the event type', functi
     'inquiry sent' => [JobApplicationEventType::InquirySent, true],
     'response received' => [JobApplicationEventType::ResponseReceived, true],
     'technical test' => [JobApplicationEventType::TechnicalTest, true],
+    'assessment registered' => [JobApplicationEventType::TechnicalAssessmentRegistered, false],
+    'assessment rescheduled' => [JobApplicationEventType::TechnicalAssessmentRescheduled, false],
+    'assessment deadline changed' => [JobApplicationEventType::TechnicalAssessmentDeadlineChanged, false],
+    'assessment completed' => [JobApplicationEventType::TechnicalAssessmentCompleted, false],
+    'assessment result received' => [JobApplicationEventType::TechnicalAssessmentResultReceived, false],
+    'assessment cancelled' => [JobApplicationEventType::TechnicalAssessmentCancelled, false],
     'interview scheduled' => [JobApplicationEventType::InterviewScheduled, false],
     'interview completed' => [JobApplicationEventType::InterviewCompleted, false],
     'follow-up sent' => [JobApplicationEventType::FollowUpSent, true],
@@ -1033,20 +1039,38 @@ function createProtectedRelationManagerEvent(
     JobApplicationEventType $type,
     bool $linked = true,
 ): JobApplicationEvent {
-    $interview = $linked ? $application->interviews()->create([
-        'interview_type' => InterviewType::Hr,
-        'interview_at' => '2026-12-18 11:00:00',
-    ]) : null;
+    $interview = $linked && $type->isInterviewEvent()
+        ? $application->interviews()->create([
+            'interview_type' => InterviewType::Hr,
+            'interview_at' => '2026-12-18 11:00:00',
+        ])
+        : null;
+
+    $assessment = $linked && $type->isTechnicalAssessmentEvent()
+        ? $application->technicalAssessments()->create([
+            'test_type' => TechnicalAssessmentType::AtHome,
+            'direction' => TechnicalAssessmentDirection::Received,
+            'status' => TechnicalAssessmentStatus::Pending,
+            'received_at' => now(),
+        ])
+        : null;
 
     return $application->events()->create([
         'interview_id' => $interview?->getKey(),
+        'technical_assessment_id' => $assessment?->getKey(),
         'type' => $type,
         'occurred_at' => now(),
-        'title' => 'Protected interview event',
+        'title' => 'Protected resource event',
     ]);
 }
 
-dataset('protected interview relation event types', [
+dataset('protected resource relation event types', [
+    JobApplicationEventType::TechnicalAssessmentRegistered,
+    JobApplicationEventType::TechnicalAssessmentRescheduled,
+    JobApplicationEventType::TechnicalAssessmentDeadlineChanged,
+    JobApplicationEventType::TechnicalAssessmentCompleted,
+    JobApplicationEventType::TechnicalAssessmentResultReceived,
+    JobApplicationEventType::TechnicalAssessmentCancelled,
     JobApplicationEventType::InterviewScheduled,
     JobApplicationEventType::InterviewRegistered,
     JobApplicationEventType::InterviewRescheduled,
@@ -1056,11 +1080,24 @@ dataset('protected interview relation event types', [
     JobApplicationEventType::InterviewCancelled,
 ]);
 
-test('it excludes automatically managed interview event types from the creation selector', function () {
+test('it excludes automatically managed resource event types from the creation selector', function () {
     $application = createEventRelationManagerApplication();
 
-    $expected = collect(JobApplicationEventType::cases())
-        ->reject(fn (JobApplicationEventType $type): bool => $type->isInterviewEvent())
+    $expected = collect([
+        JobApplicationEventType::ManualNote,
+        JobApplicationEventType::StatusChanged,
+        JobApplicationEventType::ApplicationSent,
+        JobApplicationEventType::CommunicationSent,
+        JobApplicationEventType::CommunicationReceived,
+        JobApplicationEventType::InquirySent,
+        JobApplicationEventType::ResponseReceived,
+        JobApplicationEventType::TechnicalTest,
+        JobApplicationEventType::FollowUpSent,
+        JobApplicationEventType::Paused,
+        JobApplicationEventType::Rejected,
+        JobApplicationEventType::Reopened,
+        JobApplicationEventType::Hired,
+    ])
         ->mapWithKeys(fn (JobApplicationEventType $type): array => [$type->value => $type->label()])
         ->all();
 
@@ -1072,7 +1109,7 @@ test('it excludes automatically managed interview event types from the creation 
         ->assertFormFieldExists('type', fn (Select $field): bool => $field->getOptions() === $expected);
 });
 
-test('it rejects manually creating an automatically managed interview event', function (JobApplicationEventType $type) {
+test('it rejects manually creating an automatically managed resource event', function (JobApplicationEventType $type) {
     $application = createEventRelationManagerApplication();
 
     Livewire::test(EventsRelationManager::class, [
@@ -1081,15 +1118,15 @@ test('it rejects manually creating an automatically managed interview event', fu
     ])
         ->callAction(TestAction::make('create')->table(), data: [
             'type' => $type->value,
-            'title' => 'Invalid manual interview event',
+            'title' => 'Invalid manual resource event',
             'occurred_at' => now()->toDateTimeString(),
         ])
         ->assertHasFormErrors(['type']);
 
     expect($application->events()->count('*'))->toBe(0);
-})->with('protected interview relation event types');
+})->with('protected resource relation event types');
 
-test('it protects interview events while allowing consultation', function (JobApplicationEventType $type, bool $linked) {
+test('it protects resource events while allowing consultation', function (JobApplicationEventType $type, bool $linked) {
     $application = createEventRelationManagerApplication();
     $event = createProtectedRelationManagerEvent($application, $type, $linked);
 
@@ -1101,9 +1138,9 @@ test('it protects interview events while allowing consultation', function (JobAp
         ->assertActionVisible(TestAction::make('view')->table($event))
         ->assertActionHidden(TestAction::make('edit')->table($event))
         ->assertActionHidden(TestAction::make('delete')->table($event));
-})->with('protected interview relation event types')->with([true, false]);
+})->with('protected resource relation event types')->with([true, false]);
 
-test('it rejects converting a manual event into an automatically managed interview event', function (JobApplicationEventType $type) {
+test('it rejects converting a manual event into an automatically managed resource event', function (JobApplicationEventType $type) {
     $application = createEventRelationManagerApplication();
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ManualNote,
@@ -1122,11 +1159,11 @@ test('it rejects converting a manual event into an automatically managed intervi
         ->assertHasFormErrors(['type']);
 
     expect($event->refresh()->getAttributes())->toBe($original);
-})->with('protected interview relation event types');
+})->with('protected resource relation event types');
 
-test('it prevents selecting protected interview events for bulk deletion', function () {
+test('it prevents selecting protected resource events for bulk deletion', function (JobApplicationEventType $type) {
     $application = createEventRelationManagerApplication();
-    $protected = createProtectedRelationManagerEvent($application, JobApplicationEventType::InterviewScheduled);
+    $protected = createProtectedRelationManagerEvent($application, $type);
     $manual = $application->events()->create([
         'type' => JobApplicationEventType::ManualNote,
         'occurred_at' => now(),
@@ -1142,11 +1179,11 @@ test('it prevents selecting protected interview events for bulk deletion', funct
 
     expect($table->isRecordSelectable($protected))->toBeFalse()
         ->and($table->isRecordSelectable($manual))->toBeTrue();
-});
+})->with('protected resource relation event types');
 
-test('it permits bulk deletion of manual events without deleting protected interview events', function () {
+test('it permits bulk deletion of manual events without deleting protected resource events', function (JobApplicationEventType $type) {
     $application = createEventRelationManagerApplication();
-    $protected = createProtectedRelationManagerEvent($application, JobApplicationEventType::InterviewScheduled);
+    $protected = createProtectedRelationManagerEvent($application, $type);
     $manual = $application->events()->create([
         'type' => JobApplicationEventType::ManualNote,
         'occurred_at' => now(),
@@ -1163,4 +1200,4 @@ test('it permits bulk deletion of manual events without deleting protected inter
 
     expect($application->events()->whereKey($manual->getKey())->exists())->toBeFalse()
         ->and($application->events()->whereKey($protected->getKey())->exists())->toBeTrue();
-});
+})->with('protected resource relation event types');

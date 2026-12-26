@@ -89,8 +89,22 @@ class LegacyApplicationStatusResolver
                     );
             })
             ->where(function ($query) use ($referenceAt): void {
-                $query->where('created_at', '>=', $referenceAt)
-                    ->orWhere('updated_at', '>=', $referenceAt);
+                $query->where('received_at', '>=', $referenceAt)
+                    ->orWhere('started_at', '>=', $referenceAt)
+                    ->orWhere('finished_at', '>=', $referenceAt)
+                    ->orWhere('result_communicated_at', '>=', $referenceAt)
+                    ->orWhere('created_at', '>=', $referenceAt)
+                    ->orWhere('updated_at', '>=', $referenceAt)
+                    ->orWhereHas(
+                        'history',
+                        function ($query) use ($referenceAt): void {
+                            $query->where(
+                                'occurred_at',
+                                '>=',
+                                $referenceAt,
+                            );
+                        },
+                    );
             })
             ->exists();
     }
@@ -110,10 +124,21 @@ class LegacyApplicationStatusResolver
             })
             ->where(function ($query) use ($referenceAt): void {
                 $query->where('received_at', '>=', $referenceAt)
+                    ->orWhere('started_at', '>=', $referenceAt)
                     ->orWhere('finished_at', '>=', $referenceAt)
                     ->orWhere('result_communicated_at', '>=', $referenceAt)
                     ->orWhere('created_at', '>=', $referenceAt)
-                    ->orWhere('updated_at', '>=', $referenceAt);
+                    ->orWhere('updated_at', '>=', $referenceAt)
+                    ->orWhereHas(
+                        'history',
+                        function ($query) use ($referenceAt): void {
+                            $query->where(
+                                'occurred_at',
+                                '>=',
+                                $referenceAt,
+                            );
+                        },
+                    );
             })
             ->exists();
     }

@@ -761,6 +761,15 @@ test('it does not synchronize the application when a newer assessment reception 
         'deadline_at' => '2026-08-25 23:59:00',
     ]);
 
+    // Reproduce the application state already persisted by the legacy workflow.
+    $application->forceFill([
+        'status' => ApplicationStatus::TechnicalTest,
+        'next_step' => ApplicationStatus::TechnicalTest->nextStep(),
+        'next_action_at' => '2026-08-25',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ResponseReceived,
         'communication_channel' => CommunicationChannel::Email,
@@ -771,6 +780,8 @@ test('it does not synchronize the application when a newer assessment reception 
     ]);
 
     $application->refresh();
+
+    expect($application->getAttributes())->toBe($originalAttributes);
 
     expect($event->status_from)
         ->toBeNull()
@@ -799,6 +810,15 @@ test('it protects the application from events preceding assessment completion', 
         'finished_at' => '2026-08-20 17:00:00',
     ]);
 
+    // Reproduce the application state already persisted by the legacy workflow.
+    $application->forceFill([
+        'status' => ApplicationStatus::WaitingFeedback,
+        'next_step' => ApplicationStatus::WaitingFeedback->nextStep(),
+        'next_action_at' => null,
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
     $event = $application->events()->create([
         'type' => JobApplicationEventType::ManualNote,
         'occurred_at' => '2026-08-15 10:00:00',
@@ -808,6 +828,8 @@ test('it protects the application from events preceding assessment completion', 
     ]);
 
     $application->refresh();
+
+    expect($application->getAttributes())->toBe($originalAttributes);
 
     expect($event->status_from)
         ->toBe(ApplicationStatus::TechnicalTest)

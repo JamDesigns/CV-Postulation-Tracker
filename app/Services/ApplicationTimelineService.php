@@ -127,11 +127,17 @@ class ApplicationTimelineService
         $query = $application->events()
             ->whereNotNull('occurred_at');
 
-        if ($excludedRecord instanceof JobApplicationEvent && $excludedRecord->exists) {
+        if (
+            $excludedRecord instanceof JobApplicationEvent
+            && $excludedRecord->exists
+        ) {
             $query->where('id', '!=', $excludedRecord->getKey());
         }
 
-        if ($excludedRecord instanceof Interview && $excludedRecord->exists) {
+        if (
+            $excludedRecord instanceof Interview
+            && $excludedRecord->exists
+        ) {
             $interviewEventTypes = collect(JobApplicationEventType::cases())
                 ->filter(
                     fn (JobApplicationEventType $type): bool => $type->isInterviewEvent(),
@@ -141,10 +147,40 @@ class ApplicationTimelineService
                 )
                 ->all();
 
-            $query->where(function ($query) use ($excludedRecord, $interviewEventTypes): void {
+            $query->where(function ($query) use (
+                $excludedRecord,
+                $interviewEventTypes,
+            ): void {
                 $query->whereNull('interview_id')
                     ->orWhere('interview_id', '!=', $excludedRecord->getKey())
                     ->orWhereNotIn('type', $interviewEventTypes);
+            });
+        }
+
+        if (
+            $excludedRecord instanceof TechnicalAssessment
+            && $excludedRecord->exists
+        ) {
+            $assessmentEventTypes = collect(JobApplicationEventType::cases())
+                ->filter(
+                    fn (JobApplicationEventType $type): bool => $type->isTechnicalAssessmentEvent(),
+                )
+                ->map(
+                    fn (JobApplicationEventType $type): string => $type->value,
+                )
+                ->all();
+
+            $query->where(function ($query) use (
+                $excludedRecord,
+                $assessmentEventTypes,
+            ): void {
+                $query->whereNull('technical_assessment_id')
+                    ->orWhere(
+                        'technical_assessment_id',
+                        '!=',
+                        $excludedRecord->getKey(),
+                    )
+                    ->orWhereNotIn('type', $assessmentEventTypes);
             });
         }
 
@@ -173,87 +209,13 @@ class ApplicationTimelineService
         }
 
         return $query->get()->flatMap(
-            function (Interview $interview): array {
-                $activities = [];
-
-                $generalEvents = $interview->events
-                    ->filter(
-                        fn (JobApplicationEvent $event): bool => $event->isInterviewLifecycleEvent(),
-                    );
-
-                if ($interview->history->isNotEmpty()) {
-                    foreach ($interview->history as $historyEvent) {
-                        $hasGeneralEvent = $generalEvents->contains(
-                            fn (JobApplicationEvent $event): bool => $event->occurred_at !== null
-                                && $event->occurred_at->equalTo(
-                                    $historyEvent->occurred_at,
-                                ),
-                        );
-
-                        if ($hasGeneralEvent) {
-                            continue;
-                        }
-
-                        $activities[] = [
-                            'source' => 'interview',
-                            'id' => $interview->getKey(),
-                            'sequence' => $historyEvent->getKey(),
-                            'date' => $historyEvent->occurred_at,
-                            'status' => null,
-                        ];
-                    }
-
-                    return $activities;
-                }
-
-                $registeredAt = $interview->received_at
-                    ?? $interview->created_at;
-
-                if (
-                    $registeredAt !== null
-                    && $generalEvents->isEmpty()
-                ) {
-                    $activities[] = [
-                        'source' => 'interview',
-                        'id' => $interview->getKey(),
-                        'sequence' => 1,
-                        'date' => $registeredAt,
-                        'status' => null,
-                    ];
-                }
-
-                $effectiveDates = [
-                    2 => $interview->started_at,
-                    3 => $interview->finished_at,
-                    4 => $interview->result_communicated_at,
-                    5 => $interview->cancelled_at,
-                ];
-
-                foreach ($effectiveDates as $sequence => $date) {
-                    if ($date === null) {
-                        continue;
-                    }
-
-                    $hasGeneralEvent = $generalEvents->contains(
-                        fn (JobApplicationEvent $event): bool => $event->occurred_at !== null
-                            && $event->occurred_at->equalTo($date),
-                    );
-
-                    if ($hasGeneralEvent) {
-                        continue;
-                    }
-
-                    $activities[] = [
-                        'source' => 'interview',
-                        'id' => $interview->getKey(),
-                        'sequence' => $sequence,
-                        'date' => $date,
-                        'status' => null,
-                    ];
-                }
-
-                return $activities;
-            },
+            fn (Interview $interview): array => $this->resourceActivities(
+                $interview,
+                'interview',
+                $interview->events->filter(
+                    fn (JobApplicationEvent $event): bool => $event->isInterviewLifecycleEvent(),
+                ),
+            ),
         );
     }
 
@@ -262,7 +224,7 @@ class ApplicationTimelineService
         ?Model $excludedRecord,
     ): Collection {
         $query = $application->technicalAssessments()
-            ->where('status', '!=', TechnicalAssessmentStatus::Cancelled->value);
+            ->with(['history', 'events']);
 
         if (
             $excludedRecord instanceof TechnicalAssessment
@@ -272,37 +234,138 @@ class ApplicationTimelineService
         }
 
         return $query->get()->flatMap(
-            function (TechnicalAssessment $assessment): array {
-                $activities = [];
+            fn (TechnicalAssessment $assessment): array => $this->resourceActivities(
+                $assessment,
+                'assessment',
+                $assessment->events->filter(
+                    fn (JobApplicationEvent $event): bool => $event->isTechnicalAssessmentLifecycleEvent(),
+                ),
+            ),
+        );
+    }
 
-                $receivedAt = $assessment->received_at
-                    ?? $assessment->created_at;
+    private function resourceActivities(
+        Interview|TechnicalAssessment $resource,
+        string $source,
+        Collection $generalEvents,
+    ): array {
+        $activities = [];
 
-                if ($receivedAt !== null) {
-                    $activities[] = [
-                        'source' => 'assessment',
-                        'id' => $assessment->getKey(),
-                        'sequence' => 1,
-                        'date' => $receivedAt,
-                        'status' => ApplicationStatus::TechnicalTest,
-                    ];
-                }
+        // Preserve the historical inference only for assessments without
+        // evidence of the explicit lifecycle introduced for new records.
+        $legacyAssessment = $resource instanceof TechnicalAssessment
+            && $resource->history->isEmpty()
+            && $generalEvents->isEmpty()
+            && $resource->started_at === null
+            && $resource->result_communicated_at === null
+            && $resource->cancelled_at === null
+            && in_array($resource->status, [
+                TechnicalAssessmentStatus::Pending,
+                TechnicalAssessmentStatus::Finished,
+                TechnicalAssessmentStatus::Cancelled,
+            ], true);
 
-                if (
-                    $assessment->status === TechnicalAssessmentStatus::Finished
-                    && $assessment->finished_at !== null
-                ) {
-                    $activities[] = [
-                        'source' => 'assessment',
-                        'id' => $assessment->getKey(),
-                        'sequence' => 2,
-                        'date' => $assessment->finished_at,
-                        'status' => ApplicationStatus::WaitingFeedback,
-                    ];
-                }
+        if ($legacyAssessment && $resource->status === TechnicalAssessmentStatus::Cancelled) {
+            return [];
+        }
 
-                return $activities;
-            },
+        foreach ($resource->history as $historyEvent) {
+            if ($historyEvent->occurred_at === null) {
+                continue;
+            }
+
+            if ($this->containsActivityAt(
+                $generalEvents,
+                $historyEvent->occurred_at,
+            )) {
+                continue;
+            }
+
+            $activities[] = [
+                'source' => $source,
+                'id' => $resource->getKey(),
+                'sequence' => $historyEvent->getKey(),
+                'date' => $historyEvent->occurred_at,
+                'status' => null,
+            ];
+        }
+
+        $registeredAt = $resource->received_at
+            ?? $resource->created_at;
+
+        if (
+            $registeredAt !== null
+            && ! $this->containsActivityAt(
+                $generalEvents,
+                $registeredAt,
+            )
+            && ! $this->containsActivityAt(
+                $resource->history,
+                $registeredAt,
+            )
+            && (
+                $resource->received_at !== null
+                || (
+                    $generalEvents->isEmpty()
+                    && ! $resource->history->contains(
+                        fn ($event): bool => $event->type->value === 'registered',
+                    )
+                )
+            )
+        ) {
+            $activities[] = [
+                'source' => $source,
+                'id' => $resource->getKey(),
+                'sequence' => 1,
+                'date' => $registeredAt,
+                'status' => $legacyAssessment
+                    ? ApplicationStatus::TechnicalTest
+                    : null,
+            ];
+        }
+
+        $effectiveDates = [
+            2 => $resource->started_at,
+            3 => $resource->finished_at,
+            4 => $resource->result_communicated_at,
+            5 => $resource->cancelled_at,
+        ];
+
+        foreach ($effectiveDates as $sequence => $date) {
+            if ($date === null) {
+                continue;
+            }
+
+            if (
+                $this->containsActivityAt($generalEvents, $date)
+                || $this->containsActivityAt($resource->history, $date)
+            ) {
+                continue;
+            }
+
+            $activities[] = [
+                'source' => $source,
+                'id' => $resource->getKey(),
+                'sequence' => $sequence,
+                'date' => $date,
+                'status' => $legacyAssessment
+                    && $sequence === 3
+                    && $resource->status === TechnicalAssessmentStatus::Finished
+                        ? ApplicationStatus::WaitingFeedback
+                        : null,
+            ];
+        }
+
+        return $activities;
+    }
+
+    private function containsActivityAt(
+        Collection $events,
+        CarbonInterface $date,
+    ): bool {
+        return $events->contains(
+            fn (Model $event): bool => $event->occurred_at !== null
+                && $event->occurred_at->equalTo($date),
         );
     }
 }

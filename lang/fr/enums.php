@@ -125,6 +125,8 @@ return [
     'technical_assessment_status' => [
         'pending' => 'En attente',
         'in_progress' => 'En cours',
+        'completed' => 'Réalisée',
+        'waiting_feedback' => 'En attente de retour',
         'finished' => 'Terminée',
         'cancelled' => 'Annulée',
     ],
@@ -133,6 +135,19 @@ return [
         'pending' => 'En attente d’évaluation',
         'passed' => 'Réussie',
         'not_passed' => 'Non réussie',
+    ],
+
+    'technical_assessment_event_type' => [
+        'registered' => 'Test technique enregistré',
+        'rescheduled' => 'Test technique reprogrammé',
+        'deadline_changed' => 'Date limite modifiée',
+        'started' => 'Test technique commencé',
+        'completed' => 'Test technique réalisé',
+        'waiting_feedback' => 'En attente de retour',
+        'result_received' => 'Résultat reçu',
+        'cancelled' => 'Test technique annulé',
+        'comment_added' => 'Commentaire ajouté',
+        'details_updated' => 'Détails mis à jour',
     ],
 
     'application_contact_role' => [

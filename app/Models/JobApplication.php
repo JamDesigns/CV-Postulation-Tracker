@@ -22,7 +22,7 @@ class JobApplication extends Model
 {
     use HasTransactionalPersistence;
 
-    private bool $assigningInterviewFollowUp = false;
+    private bool $assigningAutomaticFollowUp = false;
 
     protected $fillable = [
         'cv_version_id',
@@ -60,6 +60,7 @@ class JobApplication extends Model
             'sent_at' => 'date',
             'next_action_at' => 'date',
             'follow_up_interview_id' => 'integer',
+            'follow_up_technical_assessment_id' => 'integer',
             'work_mode' => WorkMode::class,
             'salary_min' => 'decimal:2',
             'salary_max' => 'decimal:2',
@@ -184,7 +185,7 @@ class JobApplication extends Model
                 $jobApplication->next_action_at = null;
             }
 
-            $jobApplication->validateInterviewFollowUp();
+            $jobApplication->validateAutomaticFollowUp();
 
             if (! $jobApplication->dossier_sent) {
                 $jobApplication->technical_dossier_version_id = null;
@@ -239,47 +240,94 @@ class JobApplication extends Model
         });
     }
 
-    private function validateInterviewFollowUp(): void
+    private function validateAutomaticFollowUp(): void
     {
-        if ($this->follow_up_interview_id === null) {
+        if (
+            $this->follow_up_interview_id === null
+            && $this->follow_up_technical_assessment_id === null
+        ) {
             return;
         }
 
-        if (! in_array($this->status, [
-            ApplicationStatus::Interview,
-            ApplicationStatus::WaitingFeedback,
-        ], true)) {
-            $this->clearInterviewFollowUp();
-
-            return;
+        if (
+            $this->follow_up_interview_id !== null
+            && $this->follow_up_technical_assessment_id !== null
+        ) {
+            throw ValidationException::withMessages([
+                'follow_up_technical_assessment_id' => __(
+                    'job-applications.validation.multiple_follow_up_owners_not_allowed',
+                ),
+            ]);
         }
 
-        if (! $this->assigningInterviewFollowUp && (
-            $this->isDirty([
+        if (
+            ! $this->assigningAutomaticFollowUp
+            && $this->isDirty([
                 'status',
                 'next_step',
                 'next_action_at',
             ])
-        )) {
-            $this->clearInterviewFollowUp();
+        ) {
+            $this->clearAutomaticFollowUp();
+
+            return;
+        }
+
+        if ($this->follow_up_interview_id !== null) {
+            if (! in_array($this->status, [
+                ApplicationStatus::Interview,
+                ApplicationStatus::WaitingFeedback,
+            ], true)) {
+                $this->clearInterviewFollowUp();
+
+                return;
+            }
+
+            if (
+                ! $this->exists
+                || $this->isDirty('follow_up_interview_id')
+                || $this->assigningAutomaticFollowUp
+            ) {
+                $belongsToApplication = $this->exists
+                    && $this->interviews()
+                        ->whereKey($this->follow_up_interview_id)
+                        ->exists();
+
+                if (! $belongsToApplication) {
+                    throw ValidationException::withMessages([
+                        'follow_up_interview_id' => __(
+                            'job-application-events.validation.interview_not_attached_to_application',
+                        ),
+                    ]);
+                }
+            }
+
+            return;
+        }
+
+        if (! in_array($this->status, [
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ], true)) {
+            $this->clearTechnicalAssessmentFollowUp();
 
             return;
         }
 
         if (
             ! $this->exists
-            || $this->isDirty('follow_up_interview_id')
-            || $this->assigningInterviewFollowUp
+            || $this->isDirty('follow_up_technical_assessment_id')
+            || $this->assigningAutomaticFollowUp
         ) {
             $belongsToApplication = $this->exists
-                && $this->interviews()
-                    ->whereKey($this->follow_up_interview_id)
+                && $this->technicalAssessments()
+                    ->whereKey($this->follow_up_technical_assessment_id)
                     ->exists();
 
             if (! $belongsToApplication) {
                 throw ValidationException::withMessages([
-                    'follow_up_interview_id' => __(
-                        'job-application-events.validation.interview_not_attached_to_application',
+                    'follow_up_technical_assessment_id' => __(
+                        'job-application-events.validation.technical_assessment_not_attached_to_application',
                     ),
                 ]);
             }
@@ -292,28 +340,86 @@ class JobApplication extends Model
         $this->unsetRelation('followUpInterview');
     }
 
+    public function clearTechnicalAssessmentFollowUp(): void
+    {
+        $this->follow_up_technical_assessment_id = null;
+        $this->unsetRelation('followUpTechnicalAssessment');
+    }
+
+    public function clearAutomaticFollowUp(): void
+    {
+        $this->clearInterviewFollowUp();
+        $this->clearTechnicalAssessmentFollowUp();
+    }
+
+    public function hasAutomaticFollowUp(): bool
+    {
+        return $this->follow_up_interview_id !== null
+            || $this->follow_up_technical_assessment_id !== null;
+    }
+
     public function saveInterviewFollowUp(
         Interview $interview,
         ApplicationStatus $status,
         ?string $nextStep,
         ?string $nextActionAt,
     ): void {
+        $this->saveAutomaticFollowUp(
+            $interview,
+            $status,
+            $nextStep,
+            $nextActionAt,
+        );
+    }
+
+    public function saveTechnicalAssessmentFollowUp(
+        TechnicalAssessment $assessment,
+        ApplicationStatus $status,
+        ?string $nextStep,
+        ?string $nextActionAt,
+    ): void {
+        $this->saveAutomaticFollowUp(
+            $assessment,
+            $status,
+            $nextStep,
+            $nextActionAt,
+        );
+    }
+
+    private function saveAutomaticFollowUp(
+        Interview|TechnicalAssessment $owner,
+        ApplicationStatus $status,
+        ?string $nextStep,
+        ?string $nextActionAt,
+    ): void {
+        $isInterview = $owner instanceof Interview;
+
+        $ownerField = $isInterview
+            ? 'follow_up_interview_id'
+            : 'follow_up_technical_assessment_id';
+
+        $validationKey = $isInterview
+            ? 'job-application-events.validation.interview_not_attached_to_application'
+            : 'job-application-events.validation.technical_assessment_not_attached_to_application';
+
         if (
             ! $this->exists
-            || ! $interview->exists
-            || (int) $interview->job_application_id !== (int) $this->getKey()
+            || ! $owner->exists
+            || (int) $owner->job_application_id !== (int) $this->getKey()
         ) {
             throw ValidationException::withMessages([
-                'follow_up_interview_id' => __(
-                    'job-application-events.validation.interview_not_attached_to_application',
-                ),
+                $ownerField => __($validationKey),
             ]);
         }
 
-        if (! in_array($status, [
-            ApplicationStatus::Interview,
+        $allowedStatuses = [
+            $isInterview
+                ? ApplicationStatus::Interview
+                : ApplicationStatus::TechnicalTest,
             ApplicationStatus::WaitingFeedback,
-        ], true)) {
+        ];
+
+        if (! in_array($status, $allowedStatuses, true)) {
             throw ValidationException::withMessages([
                 'status' => __('job-applications.validation.invalid_status_transition', [
                     'from' => $this->status->label(),
@@ -322,19 +428,25 @@ class JobApplication extends Model
             ]);
         }
 
-        $this->assigningInterviewFollowUp = true;
+        $this->assigningAutomaticFollowUp = true;
 
         try {
             $this->forceFill([
-                'follow_up_interview_id' => $interview->getKey(),
+                'follow_up_interview_id' => $isInterview
+                    ? $owner->getKey()
+                    : null,
+                'follow_up_technical_assessment_id' => $isInterview
+                    ? null
+                    : $owner->getKey(),
                 'status' => $status,
                 'next_step' => $nextStep,
                 'next_action_at' => $nextActionAt,
             ])->save();
 
             $this->unsetRelation('followUpInterview');
+            $this->unsetRelation('followUpTechnicalAssessment');
         } finally {
-            $this->assigningInterviewFollowUp = false;
+            $this->assigningAutomaticFollowUp = false;
         }
     }
 
@@ -425,6 +537,14 @@ class JobApplication extends Model
     public function technicalAssessments(): HasMany
     {
         return $this->hasMany(TechnicalAssessment::class);
+    }
+
+    public function followUpTechnicalAssessment(): BelongsTo
+    {
+        return $this->belongsTo(
+            TechnicalAssessment::class,
+            'follow_up_technical_assessment_id',
+        );
     }
 
     public function events(): HasMany

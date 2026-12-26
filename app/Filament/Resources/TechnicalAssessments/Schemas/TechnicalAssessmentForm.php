@@ -4,8 +4,6 @@ namespace App\Filament\Resources\TechnicalAssessments\Schemas;
 
 use App\Enums\TechnicalAssessmentDirection;
 use App\Enums\TechnicalAssessmentModality;
-use App\Enums\TechnicalAssessmentResult;
-use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
 use App\Models\TechnicalAssessment;
 use Filament\Forms\Components\DateTimePicker;
@@ -17,7 +15,6 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Carbon;
 
 class TechnicalAssessmentForm
 {
@@ -60,6 +57,12 @@ class TechnicalAssessmentForm
                                     ->preload()
                                     ->autofocus()
                                     ->required()
+                                    ->disabled(
+                                        fn (?TechnicalAssessment $record): bool => $record !== null,
+                                    )
+                                    ->dehydrated(
+                                        fn (?TechnicalAssessment $record): bool => $record === null,
+                                    )
                                     ->columnSpanFull(),
                             ] : []),
 
@@ -67,22 +70,46 @@ class TechnicalAssessmentForm
                                 ->label(__('technical-assessments.fields.test_type'))
                                 ->options(TechnicalAssessmentType::options())
                                 ->required()
-                                ->live(),
+                                ->disabled(
+                                    fn (?TechnicalAssessment $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (?TechnicalAssessment $record): bool => $record === null,
+                                )
+                                ->live()
+                                ->afterStateUpdated(function (Set $set): void {
+                                    $set('modality', null);
+                                    $set('scheduled_at', null);
+                                    $set('deadline_at', null);
+                                }),
 
                             Select::make('modality')
                                 ->label(__('technical-assessments.fields.modality'))
                                 ->options(TechnicalAssessmentModality::options())
                                 ->required(
-                                    fn (Get $get): bool => $get('test_type')
-                                        === TechnicalAssessmentType::Live->value,
+                                    fn (Get $get, ?TechnicalAssessment $record): bool => self::hasTestType(
+                                        $get('test_type'),
+                                        TechnicalAssessmentType::Live,
+                                    ) && (
+                                        $record === null
+                                        || $record->modality !== null
+                                    ),
                                 )
                                 ->visible(
-                                    fn (Get $get): bool => $get('test_type')
-                                        === TechnicalAssessmentType::Live->value,
+                                    fn (Get $get): bool => self::hasTestType(
+                                        $get('test_type'),
+                                        TechnicalAssessmentType::Live,
+                                    ),
                                 )
                                 ->dehydrated(
-                                    fn (Get $get): bool => $get('test_type')
-                                        === TechnicalAssessmentType::Live->value,
+                                    fn (Get $get, ?TechnicalAssessment $record): bool => self::hasTestType(
+                                        $get('test_type'),
+                                        TechnicalAssessmentType::Live,
+                                    ) && (
+                                        $record === null
+                                        || $record->modality !== null
+                                        || filled($get('modality'))
+                                    ),
                                 ),
 
                             Select::make('direction')
@@ -90,38 +117,6 @@ class TechnicalAssessmentForm
                                 ->options(TechnicalAssessmentDirection::options())
                                 ->default(TechnicalAssessmentDirection::Received->value)
                                 ->required(),
-
-                            Select::make('status')
-                                ->label(__('technical-assessments.fields.status'))
-                                ->options(TechnicalAssessmentStatus::options())
-                                ->default(TechnicalAssessmentStatus::Pending->value)
-                                ->required()
-                                ->live()
-                                ->afterStateUpdated(function ($state, Set $set, Get $get): void {
-                                    if (
-                                        $state === TechnicalAssessmentStatus::Finished->value
-                                        && blank($get('finished_at'))
-                                    ) {
-                                        $set('finished_at', now()->format('Y-m-d H:i:s'));
-                                    }
-                                }),
-
-                            Select::make('result')
-                                ->label(__('technical-assessments.fields.result'))
-                                ->options(TechnicalAssessmentResult::options())
-                                ->default(TechnicalAssessmentResult::Pending->value)
-                                ->required(
-                                    fn (Get $get): bool => $get('status')
-                                        === TechnicalAssessmentStatus::Finished->value,
-                                )
-                                ->visible(
-                                    fn (Get $get): bool => $get('status')
-                                        === TechnicalAssessmentStatus::Finished->value,
-                                )
-                                ->dehydrated(
-                                    fn (Get $get): bool => $get('status')
-                                        === TechnicalAssessmentStatus::Finished->value,
-                                ),
                         ])
                         ->columns(2),
 
@@ -129,62 +124,58 @@ class TechnicalAssessmentForm
                         ->schema([
                             DateTimePicker::make('received_at')
                                 ->label(__('technical-assessments.fields.received_at'))
-                                ->seconds(false),
+                                ->helperText(
+                                    fn (?TechnicalAssessment $record): ?string => $record === null
+                                        ? __('technical-assessments.helpers.received_at')
+                                        : null,
+                                )
+                                ->maxDate(fn () => now())
+                                ->seconds(false)
+                                ->disabled(
+                                    fn (?TechnicalAssessment $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (?TechnicalAssessment $record): bool => $record === null,
+                                ),
 
                             DateTimePicker::make('scheduled_at')
                                 ->label(__('technical-assessments.fields.scheduled_at'))
                                 ->seconds(false)
                                 ->visible(
-                                    fn (Get $get): bool => $get('test_type')
-                                        === TechnicalAssessmentType::Live->value,
+                                    fn (Get $get): bool => self::hasTestType(
+                                        $get('test_type'),
+                                        TechnicalAssessmentType::Live,
+                                    ),
+                                )
+                                ->disabled(
+                                    fn (?TechnicalAssessment $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (Get $get, ?TechnicalAssessment $record): bool => $record === null
+                                        && self::hasTestType(
+                                            $get('test_type'),
+                                            TechnicalAssessmentType::Live,
+                                        ),
                                 ),
 
                             DateTimePicker::make('deadline_at')
                                 ->label(__('technical-assessments.fields.deadline_at'))
                                 ->seconds(false)
                                 ->visible(
-                                    fn (Get $get): bool => $get('test_type')
-                                        === TechnicalAssessmentType::AtHome->value,
-                                ),
-
-                            DateTimePicker::make('finished_at')
-                                ->label(__('technical-assessments.fields.finished_at'))
-                                ->seconds(false)
-                                ->visible(
-                                    fn (Get $get): bool => $get('status')
-                                        === TechnicalAssessmentStatus::Finished->value,
+                                    fn (Get $get): bool => self::hasTestType(
+                                        $get('test_type'),
+                                        TechnicalAssessmentType::AtHome,
+                                    ),
                                 )
-                                ->rule(function (Get $get, ?TechnicalAssessment $record): \Closure {
-                                    return function (string $attribute, mixed $value, \Closure $fail) use ($get, $record): void {
-                                        if (blank($value)) {
-                                            return;
-                                        }
-
-                                        $receivedAt = $get('received_at');
-
-                                        $startedAt = filled($receivedAt)
-                                            ? Carbon::parse($receivedAt)
-                                            : $record?->created_at;
-
-                                        if (
-                                            $startedAt !== null
-                                            && Carbon::parse($value)->lt($startedAt)
-                                        ) {
-                                            $fail(__('technical-assessments.validation.finished_before_started'));
-                                        }
-                                    };
-                                }),
-
-                            DateTimePicker::make('result_communicated_at')
-                                ->label(__('technical-assessments.fields.result_communicated_at'))
-                                ->seconds(false)
-                                ->visible(
-                                    fn (Get $get): bool => $get('status')
-                                        === TechnicalAssessmentStatus::Finished->value
-                                        && in_array($get('result'), [
-                                            TechnicalAssessmentResult::Passed->value,
-                                            TechnicalAssessmentResult::NotPassed->value,
-                                        ], true),
+                                ->disabled(
+                                    fn (?TechnicalAssessment $record): bool => $record !== null,
+                                )
+                                ->dehydrated(
+                                    fn (Get $get, ?TechnicalAssessment $record): bool => $record === null
+                                        && self::hasTestType(
+                                            $get('test_type'),
+                                            TechnicalAssessmentType::AtHome,
+                                        ),
                                 ),
                         ])
                         ->columns(2),
@@ -205,7 +196,7 @@ class TechnicalAssessmentForm
                                 ->label(__('technical-assessments.fields.notes'))
                                 ->rows(5)
                                 ->extraAttributes([
-                                    'style' => 'max-height: 7rem; overflow-y: auto;',
+                                    'style' => 'max-height: 12rem; overflow-y: auto;',
                                 ])
                                 ->autosize()
                                 ->columnSpanFull(),
@@ -214,5 +205,12 @@ class TechnicalAssessmentForm
                 ])
                 ->columnSpanFull(),
         ];
+    }
+
+    private static function hasTestType(
+        TechnicalAssessmentType|string|null $value,
+        TechnicalAssessmentType $type,
+    ): bool {
+        return $value === $type || $value === $type->value;
     }
 }

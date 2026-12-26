@@ -6,6 +6,8 @@ enum TechnicalAssessmentStatus: string
 {
     case Pending = 'pending';
     case InProgress = 'in_progress';
+    case Completed = 'completed';
+    case WaitingFeedback = 'waiting_feedback';
     case Finished = 'finished';
     case Cancelled = 'cancelled';
 
@@ -19,9 +21,27 @@ enum TechnicalAssessmentStatus: string
         return match ($this) {
             self::Pending => 'warning',
             self::InProgress => 'info',
+            self::Completed => 'info',
+            self::WaitingFeedback => 'warning',
             self::Finished => 'success',
             self::Cancelled => 'gray',
         };
+    }
+
+    public function isTerminal(): bool
+    {
+        return in_array($this, [
+            self::Finished,
+            self::Cancelled,
+        ], true);
+    }
+
+    public function isPendingCompletion(): bool
+    {
+        return in_array($this, [
+            self::Pending,
+            self::InProgress,
+        ], true);
     }
 
     public static function options(): array

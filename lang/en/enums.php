@@ -125,6 +125,8 @@ return [
     'technical_assessment_status' => [
         'pending' => 'Pending',
         'in_progress' => 'In progress',
+        'completed' => 'Completed',
+        'waiting_feedback' => 'Awaiting feedback',
         'finished' => 'Finished',
         'cancelled' => 'Cancelled',
     ],
@@ -133,6 +135,19 @@ return [
         'pending' => 'Pending evaluation',
         'passed' => 'Passed',
         'not_passed' => 'Not passed',
+    ],
+
+    'technical_assessment_event_type' => [
+        'registered' => 'Technical assessment registered',
+        'rescheduled' => 'Technical assessment rescheduled',
+        'deadline_changed' => 'Deadline changed',
+        'started' => 'Technical assessment started',
+        'completed' => 'Technical assessment completed',
+        'waiting_feedback' => 'Awaiting feedback',
+        'result_received' => 'Result received',
+        'cancelled' => 'Technical assessment cancelled',
+        'comment_added' => 'Comment added',
+        'details_updated' => 'Details updated',
     ],
 
     'application_contact_role' => [

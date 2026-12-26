@@ -73,6 +73,7 @@ return [
         'stale_follow_up' => 'Los datos de seguimiento han cambiado desde que abriste el formulario. Cierra la ventana y vuelve a abrirla antes de continuar.',
         'communication_status_change_not_allowed' => 'Esta comunicación no permite modificar el estado actual de la postulación.',
         'communication_occurred_at_max_date' => 'La fecha y hora de la comunicación no pueden ser posteriores al momento actual.',
+        'multiple_follow_up_owners_not_allowed' => 'El seguimiento automático no puede estar asociado simultáneamente a una entrevista y a una prueba técnica.',
     ],
 
     'actions' => [

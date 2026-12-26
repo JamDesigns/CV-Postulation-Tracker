@@ -73,6 +73,7 @@ return [
         'stale_follow_up' => 'Les informations de suivi ont changé depuis l’ouverture du formulaire. Fermez-le et rouvrez-le avant de continuer.',
         'communication_status_change_not_allowed' => 'Cette communication ne permet pas de modifier le statut actuel de la candidature.',
         'communication_occurred_at_max_date' => 'La date et l’heure de la communication ne peuvent pas être dans le futur.',
+        'multiple_follow_up_owners_not_allowed' => 'Le suivi automatique ne peut pas être associé simultanément à un entretien et à un test technique.',
     ],
 
     'actions' => [

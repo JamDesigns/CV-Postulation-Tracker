@@ -18,6 +18,7 @@ class JobApplicationEvent extends Model
     protected $fillable = [
         'job_application_id',
         'interview_id',
+        'technical_assessment_id',
         'contact_id',
         'type',
         'occurred_at',
@@ -73,25 +74,7 @@ class JobApplicationEvent extends Model
                 ]);
             }
 
-            if (
-                $event->interview_id !== null
-                && (
-                    ! $event->exists
-                    || $event->isDirty('interview_id')
-                    || $event->isDirty('job_application_id')
-                )
-            ) {
-                $interviewBelongsToApplication = Interview::query()
-                    ->where('id', $event->interview_id)
-                    ->where('job_application_id', $event->job_application_id)
-                    ->exists();
-
-                if (! $interviewBelongsToApplication) {
-                    throw ValidationException::withMessages([
-                        'interview_id' => __('job-application-events.validation.interview_not_attached_to_application'),
-                    ]);
-                }
-            }
+            $event->validateResourceAssociations();
 
             if (blank($event->contact_id)) {
                 return;
@@ -124,7 +107,7 @@ class JobApplicationEvent extends Model
         });
 
         static::creating(function (JobApplicationEvent $event): void {
-            if ($event->isInterviewLifecycleEvent()) {
+            if ($event->isResourceLifecycleEvent()) {
                 return;
             }
 
@@ -148,7 +131,7 @@ class JobApplicationEvent extends Model
         });
 
         static::created(function (JobApplicationEvent $event): void {
-            if ($event->isInterviewLifecycleEvent()) {
+            if ($event->isResourceLifecycleEvent()) {
                 return;
             }
 
@@ -201,7 +184,7 @@ class JobApplicationEvent extends Model
                 return;
             }
 
-            $jobApplication->clearInterviewFollowUp();
+            $jobApplication->clearAutomaticFollowUp();
 
             $jobApplication->forceFill($attributes)->save();
         });
@@ -212,6 +195,71 @@ class JobApplicationEvent extends Model
         return $this->interview_id !== null
             && $this->type instanceof JobApplicationEventType
             && $this->type->isInterviewEvent();
+    }
+
+    public function isTechnicalAssessmentLifecycleEvent(): bool
+    {
+        return $this->technical_assessment_id !== null
+            && $this->type instanceof JobApplicationEventType
+            && $this->type->isTechnicalAssessmentEvent();
+    }
+
+    public function isResourceLifecycleEvent(): bool
+    {
+        return $this->isInterviewLifecycleEvent()
+            || $this->isTechnicalAssessmentLifecycleEvent();
+    }
+
+    private function validateResourceAssociations(): void
+    {
+        if (
+            $this->interview_id !== null
+            && $this->technical_assessment_id !== null
+        ) {
+            throw ValidationException::withMessages([
+                'technical_assessment_id' => __('job-application-events.validation.multiple_resource_associations_not_allowed'),
+            ]);
+        }
+
+        if (
+            $this->interview_id !== null
+            && (
+                ! $this->exists
+                || $this->isDirty('interview_id')
+                || $this->isDirty('job_application_id')
+            )
+        ) {
+            $interviewBelongsToApplication = Interview::query()
+                ->where('id', $this->interview_id)
+                ->where('job_application_id', $this->job_application_id)
+                ->exists();
+
+            if (! $interviewBelongsToApplication) {
+                throw ValidationException::withMessages([
+                    'interview_id' => __('job-application-events.validation.interview_not_attached_to_application'),
+                ]);
+            }
+        }
+
+        if (
+            $this->technical_assessment_id !== null
+            && (
+                ! $this->exists
+                || $this->isDirty('technical_assessment_id')
+                || $this->isDirty('job_application_id')
+            )
+        ) {
+            $assessmentBelongsToApplication = TechnicalAssessment::query()
+                ->where('id', $this->technical_assessment_id)
+                ->where('job_application_id', $this->job_application_id)
+                ->exists();
+
+            if (! $assessmentBelongsToApplication) {
+                throw ValidationException::withMessages([
+                    'technical_assessment_id' => __('job-application-events.validation.technical_assessment_not_attached_to_application'),
+                ]);
+            }
+        }
     }
 
     private function validateCommunicationChannel(): void
@@ -259,5 +307,10 @@ class JobApplicationEvent extends Model
     public function interview(): BelongsTo
     {
         return $this->belongsTo(Interview::class);
+    }
+
+    public function technicalAssessment(): BelongsTo
+    {
+        return $this->belongsTo(TechnicalAssessment::class);
     }
 }

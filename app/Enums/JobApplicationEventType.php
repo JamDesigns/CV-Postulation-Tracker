@@ -12,6 +12,12 @@ enum JobApplicationEventType: string
     case InquirySent = 'inquiry_sent';
     case ResponseReceived = 'response_received';
     case TechnicalTest = 'technical_test';
+    case TechnicalAssessmentRegistered = 'technical_assessment_registered';
+    case TechnicalAssessmentRescheduled = 'technical_assessment_rescheduled';
+    case TechnicalAssessmentDeadlineChanged = 'technical_assessment_deadline_changed';
+    case TechnicalAssessmentCompleted = 'technical_assessment_completed';
+    case TechnicalAssessmentResultReceived = 'technical_assessment_result_received';
+    case TechnicalAssessmentCancelled = 'technical_assessment_cancelled';
     case InterviewRegistered = 'interview_registered';
     case InterviewScheduled = 'interview_scheduled';
     case InterviewRescheduled = 'interview_rescheduled';
@@ -36,6 +42,12 @@ enum JobApplicationEventType: string
             self::InquirySent => __('job-application-events.types.inquiry_sent'),
             self::ResponseReceived => __('job-application-events.types.response_received'),
             self::TechnicalTest => __('job-application-events.types.technical_test'),
+            self::TechnicalAssessmentRegistered => __('job-application-events.types.technical_assessment_registered'),
+            self::TechnicalAssessmentRescheduled => __('job-application-events.types.technical_assessment_rescheduled'),
+            self::TechnicalAssessmentDeadlineChanged => __('job-application-events.types.technical_assessment_deadline_changed'),
+            self::TechnicalAssessmentCompleted => __('job-application-events.types.technical_assessment_completed'),
+            self::TechnicalAssessmentResultReceived => __('job-application-events.types.technical_assessment_result_received'),
+            self::TechnicalAssessmentCancelled => __('job-application-events.types.technical_assessment_cancelled'),
             self::InterviewRegistered => __('job-application-events.types.interview_registered'),
             self::InterviewScheduled => __('job-application-events.types.interview_scheduled'),
             self::InterviewRescheduled => __('job-application-events.types.interview_rescheduled'),
@@ -80,6 +92,24 @@ enum JobApplicationEventType: string
             self::InterviewResultReceived,
             self::InterviewCancelled,
         ], true);
+    }
+
+    public function isTechnicalAssessmentEvent(): bool
+    {
+        return in_array($this, [
+            self::TechnicalAssessmentRegistered,
+            self::TechnicalAssessmentRescheduled,
+            self::TechnicalAssessmentDeadlineChanged,
+            self::TechnicalAssessmentCompleted,
+            self::TechnicalAssessmentResultReceived,
+            self::TechnicalAssessmentCancelled,
+        ], true);
+    }
+
+    public function isAutomaticallyManagedEvent(): bool
+    {
+        return $this->isInterviewEvent()
+            || $this->isTechnicalAssessmentEvent();
     }
 
     public static function options(): array

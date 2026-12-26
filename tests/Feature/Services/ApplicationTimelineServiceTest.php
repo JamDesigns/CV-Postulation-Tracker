@@ -8,6 +8,7 @@ use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentEventType;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
 use App\Models\Interview;
@@ -1251,3 +1252,81 @@ test('it excludes all general lifecycle events linked to the processed interview
     JobApplicationEventType::InterviewResultReceived,
     JobApplicationEventType::InterviewCancelled,
 ]);
+
+test('it does not infer application transitions from assessments with lifecycle history', function () {
+    $application = createTimelineApplication();
+    $assessment = createTimelineAssessment(
+        $application,
+        '2026-12-02 10:00:00',
+        TechnicalAssessmentStatus::Finished,
+        '2026-12-06 10:00:00',
+    );
+    $assessment->history()->create([
+        'type' => TechnicalAssessmentEventType::Registered,
+        'occurred_at' => '2026-12-02 10:00:00',
+        'status_to' => TechnicalAssessmentStatus::Pending,
+    ]);
+    $timeline = app(ApplicationTimelineService::class);
+
+    expect($timeline->hasNewerActivity($application, Carbon::parse('2026-12-05 10:00:00')))
+        ->toBeTrue()
+        ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))
+        ->toBeNull();
+});
+
+test('it does not infer assessment transitions when a linked lifecycle event exists without a destination', function () {
+    $application = createTimelineApplication();
+    $assessment = createTimelineAssessment(
+        $application,
+        '2026-12-02 10:00:00',
+        TechnicalAssessmentStatus::Finished,
+        '2026-12-06 10:00:00',
+    );
+    $event = $application->events()->make([
+        'technical_assessment_id' => $assessment->getKey(),
+        'type' => JobApplicationEventType::TechnicalAssessmentRegistered,
+        'occurred_at' => '2026-12-02 10:00:00',
+        'title' => 'Assessment registered without application transition',
+    ]);
+    $event->saveQuietly();
+    $timeline = app(ApplicationTimelineService::class);
+
+    expect($timeline->hasNewerActivity($application, Carbon::parse('2026-12-05 10:00:00')))
+        ->toBeTrue()
+        ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))
+        ->toBeNull();
+});
+
+test('it preserves explicitly recorded assessment application transitions without inferring completion', function () {
+    $application = createTimelineApplication();
+    $assessment = createTimelineAssessment(
+        $application,
+        '2026-12-02 10:00:00',
+        TechnicalAssessmentStatus::Finished,
+        '2026-12-06 10:00:00',
+    );
+    $event = $application->events()->make([
+        'technical_assessment_id' => $assessment->getKey(),
+        'type' => JobApplicationEventType::TechnicalAssessmentRegistered,
+        'occurred_at' => '2026-12-02 10:00:00',
+        'title' => 'Assessment registered',
+        'status_to' => ApplicationStatus::TechnicalTest,
+    ]);
+    $event->saveQuietly();
+
+    expect(app(ApplicationTimelineService::class)->previousStatus(
+        $application,
+        Carbon::parse('2026-12-07 10:00:00'),
+    ))->toBe(ApplicationStatus::TechnicalTest);
+});
+
+test('it ignores legacy cancelled assessments without effective lifecycle records', function () {
+    $application = createTimelineApplication();
+    createTimelineAssessment($application, '2026-12-06 10:00:00', TechnicalAssessmentStatus::Cancelled);
+    $timeline = app(ApplicationTimelineService::class);
+
+    expect($timeline->hasNewerActivity($application, Carbon::parse('2026-12-05 10:00:00')))
+        ->toBeFalse()
+        ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))
+        ->toBeNull();
+});
