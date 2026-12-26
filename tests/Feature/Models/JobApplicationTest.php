@@ -6,9 +6,14 @@ use App\Enums\Currency;
 use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewType;
 use App\Enums\NextActionUrgency;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentResult;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Models\CvVersion;
 use App\Models\Interview;
 use App\Models\JobApplication;
+use App\Models\TechnicalAssessment;
 use App\Models\TechnicalDossierVersion;
 use App\Services\ExchangeRateService;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -1462,4 +1467,317 @@ test('it restores manual follow up handling after automatic persistence fails', 
         ->toBeNull()
         ->and($application->next_step)
         ->toBe('Manual follow up after failure');
+});
+
+function createJobApplicationTechnicalAssessment(JobApplication $application): TechnicalAssessment
+{
+    return $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'result' => TechnicalAssessmentResult::Pending,
+        'received_at' => '2026-11-20 09:00:00',
+        'deadline_at' => '2026-11-25 23:59:00',
+    ]);
+}
+
+function createApplicationWithTechnicalAssessmentFollowUp(): JobApplication
+{
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Technical Assessment Follow Up Ownership Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $assessment = createJobApplicationTechnicalAssessment($application);
+
+    $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::TechnicalTest->nextStep(),
+        '2026-11-25',
+    );
+
+    return $application->refresh();
+}
+
+test('it assigns technical assessment follow up ownership', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->sole();
+
+    expect($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->followUpTechnicalAssessment->getKey())
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)->toBeNull()
+        ->and($application->hasAutomaticFollowUp())->toBeTrue()
+        ->and($application->status)->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->next_step)->toBe(ApplicationStatus::TechnicalTest->nextStep())
+        ->and($application->next_action_at?->toDateString())->toBe('2026-11-25');
+});
+
+test('it prevents mass assignment of technical assessment follow up ownership', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+
+    expect($application->isFillable('follow_up_technical_assessment_id'))->toBeFalse();
+});
+
+test('it rejects simultaneous follow up owners', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $assessment = createJobApplicationTechnicalAssessment($application);
+    $application->refresh();
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->forceFill([
+        'follow_up_technical_assessment_id' => $assessment->getKey(),
+    ])->save())->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+});
+
+test('it transfers follow up ownership between interviews and technical assessments', function () {
+    $application = createApplicationWithInterviewFollowUp();
+    $interview = $application->interviews()->sole();
+    $assessment = createJobApplicationTechnicalAssessment($application);
+    $application->refresh()->load(['followUpInterview', 'followUpTechnicalAssessment']);
+
+    $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::TechnicalTest->nextStep(),
+        '2026-11-25',
+    );
+
+    expect($application->relationLoaded('followUpInterview'))->toBeFalse()
+        ->and($application->relationLoaded('followUpTechnicalAssessment'))->toBeFalse()
+        ->and($application->followUpInterview)->toBeNull()
+        ->and($application->followUpTechnicalAssessment->getKey())->toBe($assessment->getKey());
+
+    $application->saveInterviewFollowUp(
+        $interview,
+        ApplicationStatus::Interview,
+        ApplicationStatus::Interview->nextStep(),
+        '2026-11-26',
+    );
+
+    expect($application->relationLoaded('followUpInterview'))->toBeFalse()
+        ->and($application->relationLoaded('followUpTechnicalAssessment'))->toBeFalse()
+        ->and($application->followUpTechnicalAssessment)->toBeNull()
+        ->and($application->followUpInterview->getKey())->toBe($interview->getKey());
+
+    expect($application->refresh()->follow_up_interview_id)->toBe($interview->getKey())
+        ->and($application->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->status)->toBe(ApplicationStatus::Interview);
+});
+
+test('it preserves technical assessment follow up ownership when unrelated attributes change', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessmentId = $application->follow_up_technical_assessment_id;
+
+    $application->forceFill(['location' => 'Barcelona'])->save();
+
+    expect($application->refresh()->follow_up_technical_assessment_id)->toBe($assessmentId);
+});
+
+test('it clears technical assessment ownership when follow up attributes change manually', function (array $attributes) {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $application->load('followUpTechnicalAssessment');
+
+    $application->forceFill($attributes)->save();
+
+    expect($application->relationLoaded('followUpTechnicalAssessment'))->toBeFalse()
+        ->and($application->refresh()->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->hasAutomaticFollowUp())->toBeFalse();
+})->with([
+    'status' => [['status' => ApplicationStatus::WaitingFeedback]],
+    'next step' => [['next_step' => 'Contact recruiter']],
+    'next action date' => [['next_action_at' => '2026-11-26']],
+    'removed next action date' => [['next_action_at' => null]],
+]);
+
+test('it preserves technical assessment ownership when follow up values remain unchanged', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessmentId = $application->follow_up_technical_assessment_id;
+
+    $application->forceFill([
+        'status' => ApplicationStatus::TechnicalTest,
+        'next_step' => ApplicationStatus::TechnicalTest->nextStep(),
+        'next_action_at' => '2026-11-25',
+    ])->save();
+
+    expect($application->refresh()->follow_up_technical_assessment_id)->toBe($assessmentId);
+});
+
+test('it preserves technical assessment ownership when automatically moving to waiting feedback', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->sole();
+
+    $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::WaitingFeedback->nextStep(),
+        null,
+    );
+
+    expect($application->refresh()->follow_up_technical_assessment_id)->toBe($assessment->getKey())
+        ->and($application->status)->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->next_action_at)->toBeNull();
+});
+
+test('it clears technical assessment ownership and pending actions when reaching a final status', function (ApplicationStatus $status) {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $application->forceFill(['status' => $status])->save();
+
+    expect($application->refresh()->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->next_step)->toBeNull()
+        ->and($application->next_action_at)->toBeNull();
+})->with([ApplicationStatus::Rejected, ApplicationStatus::Hired]);
+
+test('it supports explicitly clearing technical assessment follow up ownership', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $originalStatus = $application->status;
+    $originalNextStep = $application->next_step;
+    $originalNextActionAt = $application->next_action_at?->toDateString();
+    $application->load('followUpTechnicalAssessment');
+
+    $application->clearTechnicalAssessmentFollowUp();
+
+    expect($application->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->relationLoaded('followUpTechnicalAssessment'))->toBeFalse()
+        ->and($application->fresh()->follow_up_technical_assessment_id)->not->toBeNull();
+
+    $application->save();
+
+    expect($application->refresh()->hasAutomaticFollowUp())->toBeFalse()
+        ->and($application->status)->toBe($originalStatus)
+        ->and($application->next_step)->toBe($originalNextStep)
+        ->and($application->next_action_at?->toDateString())->toBe($originalNextActionAt);
+});
+
+test('it clears automatic follow up regardless of owner type', function (string $owner) {
+    $application = $owner === 'interview'
+        ? createApplicationWithInterviewFollowUp()
+        : createApplicationWithTechnicalAssessmentFollowUp();
+    $application->load(['followUpInterview', 'followUpTechnicalAssessment']);
+
+    expect($application->hasAutomaticFollowUp())->toBeTrue();
+
+    $application->clearAutomaticFollowUp();
+
+    expect($application->hasAutomaticFollowUp())->toBeFalse()
+        ->and($application->relationLoaded('followUpInterview'))->toBeFalse()
+        ->and($application->relationLoaded('followUpTechnicalAssessment'))->toBeFalse();
+
+    $application->save();
+
+    expect($application->refresh()->hasAutomaticFollowUp())->toBeFalse();
+})->with(['interview', 'technical assessment']);
+
+test('it rejects assigning follow up ownership to a technical assessment from another application', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $otherApplication = JobApplication::query()->create([
+        'company_id' => companyId('Foreign Technical Assessment Ownership Company'),
+        'job_title' => 'Frontend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+    $assessment = createJobApplicationTechnicalAssessment($otherApplication);
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::TechnicalTest->nextStep(),
+        '2026-11-25',
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+
+    expect(fn () => $application->forceFill([
+        'follow_up_technical_assessment_id' => $assessment->getKey(),
+    ])->save())->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+});
+
+test('it rejects assigning follow up ownership to an unsaved technical assessment', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->make();
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::TechnicalTest->nextStep(),
+        '2026-11-25',
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+});
+
+test('it rejects automatic technical assessment follow up for unsupported application statuses', function (ApplicationStatus $status) {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->sole();
+    $originalAttributes = $application->getAttributes();
+
+    expect(fn () => $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        $status,
+        null,
+        null,
+    ))->toThrow(ValidationException::class);
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+})->with([
+    ApplicationStatus::Pending,
+    ApplicationStatus::Sent,
+    ApplicationStatus::Responded,
+    ApplicationStatus::Interview,
+    ApplicationStatus::Paused,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+    ApplicationStatus::FollowUpSent,
+]);
+
+test('it clears technical assessment ownership when the owning assessment is deleted', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->sole();
+    $originalStatus = $application->status;
+    $originalNextStep = $application->next_step;
+    $originalNextActionAt = $application->next_action_at?->toDateString();
+
+    TechnicalAssessment::destroy($assessment->getKey());
+
+    expect($application->refresh()->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->status)->toBe($originalStatus)
+        ->and($application->next_step)->toBe($originalNextStep)
+        ->and($application->next_action_at?->toDateString())->toBe($originalNextActionAt);
+});
+
+test('it restores manual technical assessment follow up handling after automatic persistence fails', function () {
+    $application = createApplicationWithTechnicalAssessmentFollowUp();
+    $assessment = $application->technicalAssessments()->sole();
+    $originalAttributes = $application->getAttributes();
+
+    JobApplication::updating(function (JobApplication $record) use ($application): void {
+        if ($record->getKey() === $application->getKey() && $record->status === ApplicationStatus::WaitingFeedback) {
+            throw new RuntimeException('Simulated technical assessment follow up persistence failure.');
+        }
+    });
+
+    expect(fn () => $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::WaitingFeedback,
+        ApplicationStatus::WaitingFeedback->nextStep(),
+        null,
+    ))->toThrow(RuntimeException::class, 'Simulated technical assessment follow up persistence failure.');
+
+    expect($application->refresh()->getAttributes())->toBe($originalAttributes);
+
+    $application->forceFill([
+        'next_step' => 'Manual follow up after failure',
+        'next_action_at' => '2026-11-26',
+    ])->save();
+
+    expect($application->refresh()->hasAutomaticFollowUp())->toBeFalse()
+        ->and($application->next_step)->toBe('Manual follow up after failure');
 });

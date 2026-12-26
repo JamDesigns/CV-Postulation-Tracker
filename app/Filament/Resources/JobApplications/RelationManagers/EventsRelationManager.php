@@ -338,7 +338,7 @@ class EventsRelationManager extends RelationManager
     private static function manualEventTypeOptions(?JobApplicationEvent $record): array
     {
         return collect(JobApplicationEventType::cases())
-            ->filter(fn (JobApplicationEventType $type): bool => ! $type->isInterviewEvent()
+            ->filter(fn (JobApplicationEventType $type): bool => ! $type->isAutomaticallyManagedEvent()
                 || $record?->type === $type)
             ->mapWithKeys(fn (JobApplicationEventType $type): array => [$type->value => $type->label()])
             ->all();
@@ -346,7 +346,7 @@ class EventsRelationManager extends RelationManager
 
     private static function isProtectedEvent(JobApplicationEvent $record): bool
     {
-        return $record->type->isInterviewEvent();
+        return $record->type->isAutomaticallyManagedEvent();
     }
 
     private static function ensureEditableEvent(JobApplicationEvent $record): void
@@ -360,14 +360,14 @@ class EventsRelationManager extends RelationManager
 
     private static function ensureManualEventType(JobApplicationEventType|string|null $type): void
     {
-        if (self::resolveEventType($type)?->isInterviewEvent()) {
+        if (self::resolveEventType($type)?->isAutomaticallyManagedEvent()) {
             self::rejectProtectedEvent();
         }
     }
 
     private static function rejectProtectedEvent(): never
     {
-        $message = __('job-application-events.validation.interview_event_managed_automatically');
+        $message = __('job-application-events.validation.event_managed_automatically');
 
         Notification::make()
             ->danger()

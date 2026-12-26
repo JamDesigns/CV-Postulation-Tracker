@@ -7,6 +7,7 @@ use App\Filament\Resources\TechnicalAssessments\Pages\EditTechnicalAssessment;
 use App\Filament\Resources\TechnicalAssessments\Pages\ListTechnicalAssessments;
 use App\Filament\Resources\TechnicalAssessments\Pages\ViewTechnicalAssessment;
 use App\Filament\Resources\TechnicalAssessments\RelationManagers\AttachmentsRelationManager;
+use App\Filament\Resources\TechnicalAssessments\RelationManagers\TechnicalAssessmentEventsRelationManager;
 use App\Filament\Resources\TechnicalAssessments\Schemas\TechnicalAssessmentForm;
 use App\Filament\Resources\TechnicalAssessments\Schemas\TechnicalAssessmentInfolist;
 use App\Filament\Resources\TechnicalAssessments\Tables\TechnicalAssessmentsTable;
@@ -64,6 +65,7 @@ class TechnicalAssessmentResource extends Resource
     {
         return [
             AttachmentsRelationManager::class,
+            TechnicalAssessmentEventsRelationManager::class,
         ];
     }
 

@@ -40,6 +40,7 @@ class ApplicationCommunicationService
             $application->next_step,
             $application->next_action_at?->toDateString(),
             $application->follow_up_interview_id,
+            $application->follow_up_technical_assessment_id,
         ]));
     }
 
@@ -162,7 +163,7 @@ class ApplicationCommunicationService
                             'next_step',
                             'next_action_at',
                         ])) {
-                            $application->clearInterviewFollowUp();
+                            $application->clearAutomaticFollowUp();
                         }
 
                         $application->save();

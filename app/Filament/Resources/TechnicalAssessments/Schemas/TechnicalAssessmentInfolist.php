@@ -7,6 +7,7 @@ use App\Enums\TechnicalAssessmentModality;
 use App\Enums\TechnicalAssessmentResult;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
+use App\Models\TechnicalAssessment;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Schema;
@@ -33,8 +34,8 @@ class TechnicalAssessmentInfolist
                                     ->label(__('technical-assessments.fields.test_type'))
                                     ->formatStateUsing(
                                         fn (TechnicalAssessmentType|string|null $state): ?string => $state instanceof TechnicalAssessmentType
-                                                ? $state->label()
-                                                : TechnicalAssessmentType::tryFrom($state ?? '')?->label()
+                                            ? $state->label()
+                                            : TechnicalAssessmentType::tryFrom($state ?? '')?->label(),
                                     )
                                     ->badge(),
 
@@ -42,19 +43,20 @@ class TechnicalAssessmentInfolist
                                     ->label(__('technical-assessments.fields.modality'))
                                     ->formatStateUsing(
                                         fn (TechnicalAssessmentModality|string|null $state): ?string => $state instanceof TechnicalAssessmentModality
-                                                ? $state->label()
-                                                : TechnicalAssessmentModality::tryFrom($state ?? '')?->label()
+                                            ? $state->label()
+                                            : TechnicalAssessmentModality::tryFrom($state ?? '')?->label(),
                                     )
+                                    ->placeholder('-')
                                     ->visible(
-                                        fn ($record): bool => $record?->test_type === TechnicalAssessmentType::Live
+                                        fn (TechnicalAssessment $record): bool => $record->test_type === TechnicalAssessmentType::Live,
                                     ),
 
                                 TextEntry::make('direction')
                                     ->label(__('technical-assessments.fields.direction'))
                                     ->formatStateUsing(
                                         fn (TechnicalAssessmentDirection|string|null $state): ?string => $state instanceof TechnicalAssessmentDirection
-                                                ? $state->label()
-                                                : TechnicalAssessmentDirection::tryFrom($state ?? '')?->label()
+                                            ? $state->label()
+                                            : TechnicalAssessmentDirection::tryFrom($state ?? '')?->label(),
                                     )
                                     ->badge(),
 
@@ -62,28 +64,26 @@ class TechnicalAssessmentInfolist
                                     ->label(__('technical-assessments.fields.status'))
                                     ->formatStateUsing(
                                         fn (TechnicalAssessmentStatus|string|null $state): ?string => $state instanceof TechnicalAssessmentStatus
-                                                ? $state->label()
-                                                : TechnicalAssessmentStatus::tryFrom($state ?? '')?->label()
+                                            ? $state->label()
+                                            : TechnicalAssessmentStatus::tryFrom($state ?? '')?->label(),
                                     )
                                     ->badge()
                                     ->color(
-                                        fn ($record): string => $record?->status?->color() ?? 'info'
+                                        fn (TechnicalAssessment $record): string => $record->status?->color() ?? 'info',
                                     ),
 
                                 TextEntry::make('result')
                                     ->label(__('technical-assessments.fields.result'))
                                     ->formatStateUsing(
                                         fn (TechnicalAssessmentResult|string|null $state): ?string => $state instanceof TechnicalAssessmentResult
-                                                ? $state->label()
-                                                : TechnicalAssessmentResult::tryFrom($state ?? '')?->label()
+                                            ? $state->label()
+                                            : TechnicalAssessmentResult::tryFrom($state ?? '')?->label(),
                                     )
                                     ->badge()
                                     ->color(
-                                        fn ($record): string => $record?->result?->color() ?? 'info'
+                                        fn (TechnicalAssessment $record): string => $record->result?->color() ?? 'info',
                                     )
-                                    ->visible(
-                                        fn ($record): bool => $record?->status === TechnicalAssessmentStatus::Finished
-                                    ),
+                                    ->placeholder('-'),
                             ])
                             ->columns(2),
 
@@ -99,7 +99,8 @@ class TechnicalAssessmentInfolist
                                     ->dateTime('d/m/Y H:i')
                                     ->placeholder('-')
                                     ->visible(
-                                        fn ($record): bool => $record?->test_type === TechnicalAssessmentType::Live
+                                        fn (TechnicalAssessment $record): bool => $record->test_type === TechnicalAssessmentType::Live
+                                            || $record->scheduled_at !== null,
                                     ),
 
                                 TextEntry::make('deadline_at')
@@ -107,28 +108,33 @@ class TechnicalAssessmentInfolist
                                     ->dateTime('d/m/Y H:i')
                                     ->placeholder('-')
                                     ->visible(
-                                        fn ($record): bool => $record?->test_type === TechnicalAssessmentType::AtHome
+                                        fn (TechnicalAssessment $record): bool => $record->test_type === TechnicalAssessmentType::AtHome
+                                            || $record->deadline_at !== null,
                                     ),
+                            ])
+                            ->columns(2),
+
+                        Tabs\Tab::make(__('technical-assessments.sections.lifecycle'))
+                            ->schema([
+                                TextEntry::make('started_at')
+                                    ->label(__('technical-assessments.fields.started_at'))
+                                    ->dateTime('d/m/Y H:i')
+                                    ->placeholder('-'),
 
                                 TextEntry::make('finished_at')
                                     ->label(__('technical-assessments.fields.finished_at'))
                                     ->dateTime('d/m/Y H:i')
-                                    ->placeholder('-')
-                                    ->visible(
-                                        fn ($record): bool => $record?->status === TechnicalAssessmentStatus::Finished
-                                    ),
+                                    ->placeholder('-'),
 
                                 TextEntry::make('result_communicated_at')
                                     ->label(__('technical-assessments.fields.result_communicated_at'))
                                     ->dateTime('d/m/Y H:i')
-                                    ->placeholder('-')
-                                    ->visible(
-                                        fn ($record): bool => $record?->status === TechnicalAssessmentStatus::Finished
-                                            && in_array($record?->result, [
-                                                TechnicalAssessmentResult::Passed,
-                                                TechnicalAssessmentResult::NotPassed,
-                                            ], true)
-                                    ),
+                                    ->placeholder('-'),
+
+                                TextEntry::make('cancelled_at')
+                                    ->label(__('technical-assessments.fields.cancelled_at'))
+                                    ->dateTime('d/m/Y H:i')
+                                    ->placeholder('-'),
                             ])
                             ->columns(2),
 

@@ -7,8 +7,14 @@ use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentResult;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Models\Interview;
 use App\Models\JobApplication;
+use App\Models\TechnicalAssessment;
+use App\Services\ApplicationFollowUpService;
 use App\Services\InterviewFollowUpService;
 use Illuminate\Support\Carbon;
 
@@ -545,7 +551,13 @@ test('it does not reject or hire an application based on an interview result', f
     );
 
     expect($application->status)
-        ->toBe(ApplicationStatus::WaitingFeedback)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull()
+        ->and($application->next_step)
+        ->toBeNull()
         ->and($application->next_action_at)
         ->toBeNull();
 })->with([
@@ -725,3 +737,142 @@ test('it does not synchronize non follow up lifecycle events', function (
     'comment added' => InterviewEventType::CommentAdded,
     'details updated' => InterviewEventType::DetailsUpdated,
 ]);
+
+function createInterviewFollowUpAssessment(
+    JobApplication $application,
+): TechnicalAssessment {
+    return $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'result' => TechnicalAssessmentResult::Pending,
+        'received_at' => now(),
+        'deadline_at' => '2026-11-12 23:59:00',
+    ]);
+}
+
+dataset('interview follow up ending events', [
+    'completed' => [InterviewStatus::Completed, InterviewEventType::Completed],
+    'waiting feedback' => [InterviewStatus::WaitingFeedback, InterviewEventType::WaitingFeedback],
+    'result received' => [InterviewStatus::Finished, InterviewEventType::ResultReceived],
+    'cancelled' => [InterviewStatus::Cancelled, InterviewEventType::Cancelled],
+]);
+
+test('it transfers interview follow up to a pending technical assessment', function (
+    InterviewStatus $status,
+    InterviewEventType $type,
+) {
+    $application = createInterviewFollowUpApplication();
+    $interview = createFollowUpInterview($application);
+
+    synchronizeInterviewFollowUp($application, $interview);
+
+    $assessment = createInterviewFollowUpAssessment($application);
+
+    $interview->forceFill(['status' => $status])->save();
+
+    synchronizeInterviewFollowUp($application, $interview, $type);
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->next_step)
+        ->toBe(ApplicationStatus::TechnicalTest->nextStep())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-11-12');
+})->with('interview follow up ending events');
+
+test('it prioritizes another pending interview over a technical assessment', function (
+    InterviewStatus $status,
+    InterviewEventType $type,
+) {
+    $application = createInterviewFollowUpApplication();
+    $owner = createFollowUpInterview($application);
+
+    synchronizeInterviewFollowUp($application, $owner);
+
+    $candidate = createFollowUpInterview($application, [
+        'interview_at' => '2026-11-20 10:00:00',
+    ]);
+
+    createInterviewFollowUpAssessment($application);
+
+    $owner->forceFill(['status' => $status])->save();
+
+    synchronizeInterviewFollowUp($application, $owner, $type);
+
+    expect($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBe($candidate->getKey())
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe('2026-11-20');
+})->with('interview follow up ending events');
+
+test('it preserves technical assessment ownership during interview operations', function (
+    InterviewEventType $type,
+    bool $waitingFeedback,
+) {
+    $application = createInterviewFollowUpApplication();
+    $assessment = createInterviewFollowUpAssessment($application);
+    $service = app(ApplicationFollowUpService::class);
+
+    expect($service->assignPlanningFollowUp($application, $assessment))
+        ->toBeTrue();
+
+    if ($waitingFeedback) {
+        $assessment->forceFill([
+            'status' => TechnicalAssessmentStatus::Completed,
+        ])->save();
+
+        expect($service->assignWaitingFeedback($application, $assessment))
+            ->toBeTrue();
+    }
+
+    $interview = createFollowUpInterview($application);
+    $before = $application->refresh()->getAttributes();
+
+    synchronizeInterviewFollowUp($application, $interview, $type);
+
+    expect($application->getAttributes())
+        ->toBe($before)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull();
+})->with(InterviewEventType::cases())->with([false, true]);
+
+test('it releases interview ownership after a result received while waiting for feedback', function () {
+    $application = createInterviewFollowUpApplication();
+    $interview = createFollowUpInterview($application);
+
+    synchronizeInterviewFollowUp($application, $interview);
+
+    $interview->forceFill([
+        'status' => InterviewStatus::WaitingFeedback,
+    ])->save();
+
+    synchronizeInterviewFollowUp($application, $interview, InterviewEventType::WaitingFeedback);
+
+    expect($application->status)->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->follow_up_interview_id)->toBe($interview->getKey());
+
+    $interview->forceFill([
+        'status' => InterviewStatus::Finished,
+        'result' => InterviewResult::Passed,
+        'result_communicated_at' => now(),
+    ])->save();
+
+    synchronizeInterviewFollowUp($application, $interview, InterviewEventType::ResultReceived);
+
+    expect($application->status)->toBe(ApplicationStatus::WaitingFeedback)
+        ->and($application->follow_up_interview_id)->toBeNull()
+        ->and($application->follow_up_technical_assessment_id)->toBeNull()
+        ->and($application->next_step)->toBeNull()
+        ->and($application->next_action_at)->toBeNull();
+});

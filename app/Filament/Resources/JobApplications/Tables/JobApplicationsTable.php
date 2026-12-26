@@ -14,6 +14,9 @@ use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
 use App\Enums\NextActionUrgency;
 use App\Enums\SourceType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentModality;
+use App\Enums\TechnicalAssessmentType;
 use App\Enums\WorkMode;
 use App\Filament\Resources\Contacts\Schemas\ContactForm;
 use App\Models\Contact;
@@ -22,6 +25,7 @@ use App\Models\JobApplicationContact;
 use App\Services\ApplicationCommunicationService;
 use App\Services\ApplicationTransitionService;
 use App\Services\InterviewLifecycleService;
+use App\Services\TechnicalAssessmentLifecycleService;
 use App\Support\CurrencyFormatter;
 use Carbon\Exceptions\InvalidFormatException;
 use Filament\Actions\Action;
@@ -410,7 +414,7 @@ class JobApplicationsTable
                                 );
                                 $nextActionAt = today()->addDays(7);
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Sent->value,
@@ -508,6 +512,82 @@ class JobApplicationsTable
                                 }
 
                                 app(InterviewLifecycleService::class)->register($record, $data);
+                            } catch (ValidationException $exception) {
+                                self::notifyValidationFailure($exception);
+
+                                throw $exception;
+                            }
+                        }),
+
+                    Action::make('registerTechnicalAssessment')
+                        ->databaseTransaction()
+                        ->label(__('technical-assessments.actions.create'))
+                        ->icon(Heroicon::OutlinedClipboardDocumentCheck)
+                        ->color('primary')
+                        ->visible(fn (JobApplication $record): bool => self::canRegisterTechnicalAssessment($record))
+                        ->schema([
+                            Grid::make(2)
+                                ->schema([
+                                    Select::make('test_type')
+                                        ->label(__('technical-assessments.fields.test_type'))
+                                        ->options(TechnicalAssessmentType::options())
+                                        ->required()
+                                        ->live()
+                                        ->afterStateUpdated(function (Set $set): void {
+                                            $set('modality', null);
+                                            $set('scheduled_at', null);
+                                            $set('deadline_at', null);
+                                        }),
+                                    Select::make('modality')
+                                        ->label(__('technical-assessments.fields.modality'))
+                                        ->options(TechnicalAssessmentModality::options())
+                                        ->visible(fn (Get $get): bool => $get('test_type') === TechnicalAssessmentType::Live->value)
+                                        ->required(fn (Get $get): bool => $get('test_type') === TechnicalAssessmentType::Live->value),
+                                    Select::make('direction')
+                                        ->label(__('technical-assessments.fields.direction'))
+                                        ->options(TechnicalAssessmentDirection::options())
+                                        ->default(TechnicalAssessmentDirection::Received->value)
+                                        ->required(),
+                                    DateTimePicker::make('received_at')
+                                        ->label(__('technical-assessments.fields.received_at'))
+                                        ->helperText(__('technical-assessments.helpers.received_at'))
+                                        ->maxDate(fn () => now())
+                                        ->seconds(false),
+                                    DateTimePicker::make('scheduled_at')
+                                        ->label(__('technical-assessments.fields.scheduled_at'))
+                                        ->visible(fn (Get $get): bool => $get('test_type') === TechnicalAssessmentType::Live->value)
+                                        ->seconds(false),
+                                    DateTimePicker::make('deadline_at')
+                                        ->label(__('technical-assessments.fields.deadline_at'))
+                                        ->visible(fn (Get $get): bool => $get('test_type') === TechnicalAssessmentType::AtHome->value)
+                                        ->seconds(false),
+                                    TextInput::make('source_url')
+                                        ->label(__('technical-assessments.fields.source_url'))
+                                        ->url()
+                                        ->maxLength(2048),
+                                    TextInput::make('delivery_url')
+                                        ->label(__('technical-assessments.fields.delivery_url'))
+                                        ->url()
+                                        ->maxLength(2048),
+                                ]),
+                            Textarea::make('notes')
+                                ->label(__('technical-assessments.fields.notes'))
+                                ->rows(3)
+                                ->autosize()
+                                ->extraInputAttributes(['style' => 'max-height: 7rem;'])
+                                ->columnSpanFull(),
+                        ])
+                        ->action(function (JobApplication $record, array $data): void {
+                            try {
+                                $record->refresh();
+
+                                if (! self::canRegisterTechnicalAssessment($record)) {
+                                    throw ValidationException::withMessages([
+                                        'status' => __('technical-assessments.validation.action_not_allowed'),
+                                    ]);
+                                }
+
+                                app(TechnicalAssessmentLifecycleService::class)->register($record, $data);
                             } catch (ValidationException $exception) {
                                 self::notifyValidationFailure($exception);
 
@@ -644,7 +724,7 @@ class JobApplicationsTable
 
                                 $contactId = $data['contact_id'] ?? null;
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::TechnicalTest->value,
@@ -727,7 +807,7 @@ class JobApplicationsTable
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
                                 $nextActionAt = $data['next_action_at'] ?? null;
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Paused->value,
@@ -791,7 +871,7 @@ class JobApplicationsTable
                                 $locale = app()->getLocale();
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Rejected->value,
@@ -851,7 +931,7 @@ class JobApplicationsTable
                                 $locale = app()->getLocale();
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => ApplicationStatus::Hired->value,
@@ -939,7 +1019,7 @@ class JobApplicationsTable
                                 $notes = trim((string) ($data['notes_to_append'] ?? ''));
                                 $nextActionAt = $data['next_action_at'] ?? null;
 
-                                $record->clearInterviewFollowUp();
+                                $record->clearAutomaticFollowUp();
 
                                 $record->forceFill([
                                     'status' => $statusTo,
@@ -987,6 +1067,18 @@ class JobApplicationsTable
     }
 
     private static function canRegisterInterview(JobApplication $record): bool
+    {
+        return in_array($record->status, [
+            ApplicationStatus::Pending,
+            ApplicationStatus::Sent,
+            ApplicationStatus::Responded,
+            ApplicationStatus::Interview,
+            ApplicationStatus::TechnicalTest,
+            ApplicationStatus::WaitingFeedback,
+        ], true);
+    }
+
+    private static function canRegisterTechnicalAssessment(JobApplication $record): bool
     {
         return in_array($record->status, [
             ApplicationStatus::Pending,

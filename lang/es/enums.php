@@ -125,6 +125,8 @@ return [
     'technical_assessment_status' => [
         'pending' => 'Pendiente',
         'in_progress' => 'En curso',
+        'completed' => 'Realizada',
+        'waiting_feedback' => 'Esperando feedback',
         'finished' => 'Finalizada',
         'cancelled' => 'Cancelada',
     ],
@@ -133,6 +135,19 @@ return [
         'pending' => 'Pendiente de evaluación',
         'passed' => 'Superada',
         'not_passed' => 'No superada',
+    ],
+
+    'technical_assessment_event_type' => [
+        'registered' => 'Prueba técnica registrada',
+        'rescheduled' => 'Prueba técnica reprogramada',
+        'deadline_changed' => 'Fecha límite modificada',
+        'started' => 'Prueba técnica iniciada',
+        'completed' => 'Prueba técnica realizada',
+        'waiting_feedback' => 'Esperando feedback',
+        'result_received' => 'Resultado recibido',
+        'cancelled' => 'Prueba técnica cancelada',
+        'comment_added' => 'Comentario añadido',
+        'details_updated' => 'Detalles actualizados',
     ],
 
     'application_contact_role' => [

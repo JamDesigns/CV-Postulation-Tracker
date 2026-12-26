@@ -73,6 +73,7 @@ return [
         'stale_follow_up' => 'The follow-up details have changed since you opened the form. Close and reopen it before continuing.',
         'communication_status_change_not_allowed' => 'This communication cannot change the current application status.',
         'communication_occurred_at_max_date' => 'The communication date and time cannot be in the future.',
+        'multiple_follow_up_owners_not_allowed' => 'Automatic follow-up cannot be associated with both an interview and a technical assessment.',
     ],
 
     'actions' => [

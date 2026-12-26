@@ -7,15 +7,19 @@ use App\Enums\TechnicalAssessmentModality;
 use App\Enums\TechnicalAssessmentResult;
 use App\Enums\TechnicalAssessmentStatus;
 use App\Enums\TechnicalAssessmentType;
+use App\Filament\Resources\TechnicalAssessments\Actions\TechnicalAssessmentLifecycleActions;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
+use Filament\Forms\Components\DatePicker;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\LazyCollection;
@@ -43,8 +47,8 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.test_type'))
                     ->formatStateUsing(
                         fn (TechnicalAssessmentType|string|null $state): ?string => $state instanceof TechnicalAssessmentType
-                                ? $state->label()
-                                : TechnicalAssessmentType::tryFrom($state ?? '')?->label()
+                            ? $state->label()
+                            : TechnicalAssessmentType::tryFrom($state ?? '')?->label(),
                     )
                     ->badge()
                     ->sortable(),
@@ -53,8 +57,8 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.modality'))
                     ->formatStateUsing(
                         fn (TechnicalAssessmentModality|string|null $state): ?string => $state instanceof TechnicalAssessmentModality
-                                ? $state->label()
-                                : TechnicalAssessmentModality::tryFrom($state ?? '')?->label()
+                            ? $state->label()
+                            : TechnicalAssessmentModality::tryFrom($state ?? '')?->label(),
                     )
                     ->placeholder('-')
                     ->toggleable(isToggledHiddenByDefault: true),
@@ -63,8 +67,8 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.direction'))
                     ->formatStateUsing(
                         fn (TechnicalAssessmentDirection|string|null $state): ?string => $state instanceof TechnicalAssessmentDirection
-                                ? $state->label()
-                                : TechnicalAssessmentDirection::tryFrom($state ?? '')?->label()
+                            ? $state->label()
+                            : TechnicalAssessmentDirection::tryFrom($state ?? '')?->label(),
                     )
                     ->badge()
                     ->toggleable(isToggledHiddenByDefault: true),
@@ -73,14 +77,14 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.status'))
                     ->formatStateUsing(
                         fn (TechnicalAssessmentStatus|string|null $state): ?string => $state instanceof TechnicalAssessmentStatus
-                                ? $state->label()
-                                : TechnicalAssessmentStatus::tryFrom($state ?? '')?->label()
+                            ? $state->label()
+                            : TechnicalAssessmentStatus::tryFrom($state ?? '')?->label(),
                     )
                     ->badge()
                     ->color(
                         fn (TechnicalAssessmentStatus|string|null $state): string => $state instanceof TechnicalAssessmentStatus
-                                ? $state->color()
-                                : TechnicalAssessmentStatus::tryFrom($state ?? '')?->color() ?? 'info'
+                            ? $state->color()
+                            : TechnicalAssessmentStatus::tryFrom($state ?? '')?->color() ?? 'info',
                     )
                     ->sortable(),
 
@@ -88,14 +92,14 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.result'))
                     ->formatStateUsing(
                         fn (TechnicalAssessmentResult|string|null $state): ?string => $state instanceof TechnicalAssessmentResult
-                                ? $state->label()
-                                : TechnicalAssessmentResult::tryFrom($state ?? '')?->label()
+                            ? $state->label()
+                            : TechnicalAssessmentResult::tryFrom($state ?? '')?->label(),
                     )
                     ->badge()
                     ->color(
                         fn (TechnicalAssessmentResult|string|null $state): string => $state instanceof TechnicalAssessmentResult
-                                ? $state->color()
-                                : TechnicalAssessmentResult::tryFrom($state ?? '')?->color() ?? 'info'
+                            ? $state->color()
+                            : TechnicalAssessmentResult::tryFrom($state ?? '')?->color() ?? 'info',
                     )
                     ->placeholder('-'),
 
@@ -115,12 +119,35 @@ class TechnicalAssessmentsTable
                     ->label(__('technical-assessments.fields.received_at'))
                     ->dateTime('d/m/Y H:i')
                     ->sortable()
+                    ->placeholder('-')
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                TextColumn::make('started_at')
+                    ->label(__('technical-assessments.fields.started_at'))
+                    ->dateTime('d/m/Y H:i')
+                    ->sortable()
+                    ->placeholder('-')
                     ->toggleable(isToggledHiddenByDefault: true),
 
                 TextColumn::make('finished_at')
                     ->label(__('technical-assessments.fields.finished_at'))
                     ->dateTime('d/m/Y H:i')
                     ->sortable()
+                    ->placeholder('-')
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                TextColumn::make('result_communicated_at')
+                    ->label(__('technical-assessments.fields.result_communicated_at'))
+                    ->dateTime('d/m/Y H:i')
+                    ->sortable()
+                    ->placeholder('-')
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                TextColumn::make('cancelled_at')
+                    ->label(__('technical-assessments.fields.cancelled_at'))
+                    ->dateTime('d/m/Y H:i')
+                    ->sortable()
+                    ->placeholder('-')
                     ->toggleable(isToggledHiddenByDefault: true),
 
                 TextColumn::make('created_at')
@@ -155,12 +182,20 @@ class TechnicalAssessmentsTable
                 SelectFilter::make('result')
                     ->label(__('technical-assessments.fields.result'))
                     ->options(TechnicalAssessmentResult::options()),
+
+                self::dateRangeFilter('scheduled_at'),
+
+                self::dateRangeFilter('deadline_at'),
             ])
             ->defaultSort('created_at', 'desc')
             ->recordActions([
                 ActionGroup::make([
                     ViewAction::make(),
+
                     EditAction::make(),
+
+                    ...TechnicalAssessmentLifecycleActions::make(),
+
                     DeleteAction::make()
                         ->databaseTransaction(),
                 ]),
@@ -181,5 +216,31 @@ class TechnicalAssessmentsTable
                         }),
                 ]),
             ]);
+    }
+
+    private static function dateRangeFilter(string $field): Filter
+    {
+        return Filter::make($field)
+            ->label(__("technical-assessments.fields.{$field}"))
+            ->schema([
+                DatePicker::make('from')
+                    ->label(__('technical-assessments.filters.from')),
+
+                DatePicker::make('until')
+                    ->label(__('technical-assessments.filters.until')),
+            ])
+            ->query(
+                fn (Builder $query, array $data): Builder => $query
+                    ->when(
+                        $data['from'] ?? null,
+                        fn (Builder $query, string $date): Builder => $query
+                            ->whereDate($field, '>=', $date),
+                    )
+                    ->when(
+                        $data['until'] ?? null,
+                        fn (Builder $query, string $date): Builder => $query
+                            ->whereDate($field, '<=', $date),
+                    ),
+            );
     }
 }
