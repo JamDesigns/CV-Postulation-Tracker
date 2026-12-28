@@ -38,7 +38,7 @@ class InterviewLifecycleService
 
             $type = InterviewSchedulingType::from($data['scheduling_type']);
             $receivedAt = $this->effectiveDate($data['received_at'] ?? null);
-            $this->validateEffectiveDate($application, $receivedAt);
+            $this->validateEffectiveDate($receivedAt);
             $data['received_at'] = $receivedAt;
             $data['interview_at'] = $type === InterviewSchedulingType::Scheduled ? $data['interview_at'] : null;
             $data['deadline_at'] = $type === InterviewSchedulingType::Asynchronous ? $data['deadline_at'] : null;
@@ -136,7 +136,7 @@ class InterviewLifecycleService
         return $interview->getConnection()->transaction(function () use ($interview, $type, $occurredAt, $notes, $mutate): Interview {
             $interview->refresh();
             $date = $this->effectiveDate($occurredAt);
-            $this->validateEffectiveDate($interview->jobApplication, $date);
+            $this->validateEffectiveDate($date);
             $this->ensure($interview->received_at === null || $date->gte($interview->received_at), 'occurred_at', 'invalid_chronology');
             $before = $interview->getAttributes();
             $mutate($interview, $date);
@@ -248,9 +248,9 @@ class InterviewLifecycleService
         }
     }
 
-    private function validateEffectiveDate(JobApplication $application, Carbon $date): void
+    private function validateEffectiveDate(Carbon $date): void
     {
-        $this->ensure($date->lte(now()) && ($application->created_at === null || $date->gte($application->created_at->copy()->startOfDay())), 'occurred_at', 'invalid_chronology');
+        $this->ensure($date->lte(now()), 'occurred_at', 'invalid_chronology');
     }
 
     private function effectiveDate(?string $date): Carbon

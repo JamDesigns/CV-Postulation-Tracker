@@ -337,3 +337,111 @@ test('editing interview details preserves planning and lifecycle state', functio
         ->and($interview->history()->sole()->type)
         ->toBe(InterviewEventType::DetailsUpdated);
 })->with(InterviewSchedulingType::cases());
+
+test('the interview form accepts reception before application creation', function (
+    InterviewSchedulingType $schedulingType,
+) {
+    $application = createInterviewFormApplication();
+
+    $planningData = $schedulingType === InterviewSchedulingType::Scheduled
+        ? [
+            'interview_modality' => InterviewModality::VideoCall->value,
+            'interview_at' => '2026-12-15 11:00:00',
+            'deadline_at' => null,
+        ]
+        : [
+            'interview_modality' => InterviewModality::Digital->value,
+            'interview_at' => null,
+            'deadline_at' => '2026-12-18 23:59:00',
+        ];
+
+    Livewire::test(CreateInterview::class)
+        ->fillForm(interviewFormData($application, [
+            'scheduling_type' => $schedulingType->value,
+            'received_at' => '2026-12-09 09:00:00',
+            ...$planningData,
+        ]))
+        ->call('create')
+        ->assertHasNoFormErrors();
+
+    $interview = $application->interviews()->sole();
+    $history = $interview->history()->sole();
+    $event = $interview->events()->sole();
+
+    $expectedPlanningDate = $schedulingType === InterviewSchedulingType::Scheduled
+        ? '2026-12-15'
+        : '2026-12-18';
+
+    expect($interview->scheduling_type)
+        ->toBe($schedulingType)
+        ->and($interview->status)
+        ->toBe(InterviewStatus::Confirmed)
+        ->and($interview->result)
+        ->toBe(InterviewResult::Pending)
+        ->and($interview->received_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:00:00')
+        ->and($interview->created_at?->toDateTimeString())
+        ->toBe('2026-12-10 10:00:00')
+        ->and($history->type)
+        ->toBe(InterviewEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:00:00')
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:00:00')
+        ->and($application->refresh()->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->created_at?->toDateTimeString())
+        ->toBe('2026-12-10 10:00:00')
+        ->and($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($expectedPlanningDate);
+})->with(InterviewSchedulingType::cases());
+
+test('editing a retrospectively registered interview preserves its reception date and follow up', function () {
+    $application = createInterviewFormApplication();
+
+    Livewire::test(CreateInterview::class)
+        ->fillForm(interviewFormData($application, [
+            'received_at' => '2026-12-09 09:00:00',
+        ]))
+        ->call('create')
+        ->assertHasNoFormErrors();
+
+    $interview = $application->interviews()->sole();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalCreatedAt = $interview->created_at->toDateTimeString();
+
+    Livewire::test(EditInterview::class, [
+        'record' => $interview->getRouteKey(),
+    ])
+        ->assertFormFieldIsDisabled('received_at')
+        ->fillForm([
+            'notes' => 'Updated historical interview details.',
+        ])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    expect($interview->refresh()->notes)
+        ->toBe('Updated historical interview details.')
+        ->and($interview->received_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:00:00')
+        ->and($interview->created_at?->toDateTimeString())
+        ->toBe($originalCreatedAt)
+        ->and($interview->status)
+        ->toBe(InterviewStatus::Confirmed)
+        ->and($interview->history()->count('*'))
+        ->toBe(2)
+        ->and($interview->history()->where(
+            'type',
+            InterviewEventType::DetailsUpdated->value,
+        )->count('*'))
+        ->toBe(1)
+        ->and($interview->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});

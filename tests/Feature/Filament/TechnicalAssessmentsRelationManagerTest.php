@@ -297,3 +297,146 @@ test('it hides lifecycle transitions for terminal assessments while allowing com
     }
     $component->assertActionVisible(TestAction::make('addTechnicalAssessmentComment')->table($assessment));
 })->with([TechnicalAssessmentStatus::Finished, TechnicalAssessmentStatus::Cancelled]);
+
+test('it creates technical assessments received before application creation through the relation manager', function (
+    TechnicalAssessmentType $type,
+) {
+    $application = createAssessmentRelationApplication();
+
+    $planningData = $type === TechnicalAssessmentType::Live
+        ? [
+            'modality' => TechnicalAssessmentModality::cases()[0]->value,
+            'scheduled_at' => '2026-09-10 10:00:00',
+        ]
+        : [
+            'deadline_at' => '2026-09-15 23:59:00',
+        ];
+
+    assessmentRelationComponent($application)
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'test_type' => $type->value,
+                'direction' => TechnicalAssessmentDirection::Received->value,
+                'received_at' => '2026-07-31 10:00:00',
+                ...$planningData,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $assessment = $application->technicalAssessments()->sole();
+    $history = $assessment->history()->sole();
+    $event = $assessment->events()->sole();
+
+    $expectedPlanningDate = $type === TechnicalAssessmentType::Live
+        ? '2026-09-10'
+        : '2026-09-15';
+
+    expect($assessment->test_type)
+        ->toBe($type)
+        ->and($assessment->status)
+        ->toBe(TechnicalAssessmentStatus::Pending)
+        ->and($assessment->result)
+        ->toBe(TechnicalAssessmentResult::Pending)
+        ->and($assessment->received_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($assessment->created_at?->toDateTimeString())
+        ->toBe('2026-08-31 09:00:00')
+        ->and($history->type)
+        ->toBe(TechnicalAssessmentEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->type)
+        ->toBe(JobApplicationEventType::TechnicalAssessmentRegistered)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($expectedPlanningDate);
+})->with(TechnicalAssessmentType::cases());
+
+test('it completes a technical assessment before application creation through the relation manager', function () {
+    $application = createAssessmentRelationApplication();
+
+    $assessment = registerRelationAssessment($application, [
+        'received_at' => '2026-07-29 09:00:00',
+        'deadline_at' => '2026-07-31 23:59:00',
+    ]);
+
+    assessmentRelationComponent($application)
+        ->callAction(
+            TestAction::make('completeTechnicalAssessment')->table($assessment),
+            data: [
+                'occurred_at' => '2026-07-31 17:00:00',
+                'notes' => 'Assessment completed before application registration.',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($assessment->refresh()->status)
+        ->toBe(TechnicalAssessmentStatus::Completed)
+        ->and($assessment->finished_at?->toDateTimeString())
+        ->toBe('2026-07-31 17:00:00')
+        ->and($assessment->history()->count('*'))
+        ->toBe(2)
+        ->and($assessment->history()->where(
+            'type',
+            TechnicalAssessmentEventType::Completed->value,
+        )->sole()->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 17:00:00')
+        ->and($assessment->events()->count('*'))
+        ->toBe(2)
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00');
+});
+
+test('it registers a technical assessment result before application creation through the relation manager', function () {
+    $application = createAssessmentRelationApplication();
+
+    $assessment = registerRelationAssessment($application, [
+        'received_at' => '2026-07-29 09:00:00',
+        'deadline_at' => '2026-07-31 23:59:00',
+    ]);
+
+    $assessment = app(TechnicalAssessmentLifecycleService::class)
+        ->complete(
+            $assessment,
+            '2026-07-30 17:00:00',
+        );
+
+    assessmentRelationComponent($application)
+        ->callAction(
+            TestAction::make('registerTechnicalAssessmentResult')->table($assessment),
+            data: [
+                'result' => TechnicalAssessmentResult::Passed->value,
+                'occurred_at' => '2026-07-31 12:00:00',
+                'notes' => 'Assessment result received before application registration.',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($assessment->refresh()->status)
+        ->toBe(TechnicalAssessmentStatus::Finished)
+        ->and($assessment->result)
+        ->toBe(TechnicalAssessmentResult::Passed)
+        ->and($assessment->result_communicated_at?->toDateTimeString())
+        ->toBe('2026-07-31 12:00:00')
+        ->and($assessment->history()->count('*'))
+        ->toBe(3)
+        ->and($assessment->events()->where(
+            'type',
+            JobApplicationEventType::TechnicalAssessmentResultReceived->value,
+        )->sole()->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 12:00:00')
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull();
+});

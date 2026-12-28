@@ -48,10 +48,9 @@ class ApplicationCommunicationService
         JobApplication $application,
         CarbonInterface $occurredAt,
     ): bool {
-        return $this->timeline->hasNewerActivity(
+        return $this->timeline->isHistorical(
             $application,
             $occurredAt,
-            untilAt: now(),
         );
     }
 
@@ -86,10 +85,7 @@ class ApplicationCommunicationService
                     ? Carbon::parse($validated['occurred_at'])
                     : now();
 
-                $this->validateOccurredAt(
-                    $application,
-                    $occurredAt,
-                );
+                $this->validateOccurredAt($occurredAt);
 
                 $contactId = $validated['contact_id'] ?? null;
 
@@ -262,20 +258,8 @@ class ApplicationCommunicationService
     }
 
     private function validateOccurredAt(
-        JobApplication $application,
         CarbonInterface $occurredAt,
     ): void {
-        if (
-            $application->created_at !== null
-            && $occurredAt->copy()->startOfDay()->lt(
-                $application->created_at->copy()->startOfDay(),
-            )
-        ) {
-            throw ValidationException::withMessages([
-                'occurred_at' => __('job-application-events.validation.occurred_at_min_date'),
-            ]);
-        }
-
         if ($occurredAt->gt(now())) {
             throw ValidationException::withMessages([
                 'occurred_at' => __('job-applications.validation.communication_occurred_at_max_date'),

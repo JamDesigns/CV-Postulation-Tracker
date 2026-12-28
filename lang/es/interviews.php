@@ -95,6 +95,6 @@ return [
         'action_not_allowed' => 'Esta acción no está permitida en el estado o tipo de planificación actual.',
         'final_result_required' => 'Debe seleccionar un resultado definitivo.',
         'comment_required' => 'Debe introducir un comentario.',
-        'invalid_chronology' => 'La fecha indicada no respeta la cronología de la entrevista o de la postulación.',
+        'invalid_chronology' => 'La fecha indicada no respeta la cronología permitida de la entrevista.',
     ],
 ];

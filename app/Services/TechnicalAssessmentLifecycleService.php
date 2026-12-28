@@ -58,7 +58,7 @@ class TechnicalAssessmentLifecycleService
                     $data['received_at'] ?? null,
                 );
 
-                $this->validateEffectiveDate($application, $receivedAt);
+                $this->validateEffectiveDate($receivedAt);
 
                 $data['received_at'] = $receivedAt;
                 $data['status'] = TechnicalAssessmentStatus::Pending;
@@ -355,10 +355,7 @@ class TechnicalAssessmentLifecycleService
 
                 $date = $this->effectiveDate($occurredAt);
 
-                $this->validateEffectiveDate(
-                    $assessment->jobApplication,
-                    $date,
-                );
+                $this->validateEffectiveDate($date);
 
                 $this->ensure(
                     $assessment->received_at === null
@@ -610,18 +607,10 @@ class TechnicalAssessmentLifecycleService
         }
     }
 
-    private function validateEffectiveDate(
-        JobApplication $application,
-        Carbon $date,
-    ): void {
+    private function validateEffectiveDate(Carbon $date): void
+    {
         $this->ensure(
-            $date->lte(now())
-                && (
-                    $application->created_at === null
-                    || $date->gte(
-                        $application->created_at->copy()->startOfDay(),
-                    )
-                ),
+            $date->lte(now()),
             'occurred_at',
             'invalid_chronology',
         );

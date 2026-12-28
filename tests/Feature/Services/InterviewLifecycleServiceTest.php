@@ -161,9 +161,6 @@ test('it rejects invalid interview registration data', function (
     'future registration' => [[
         'received_at' => '2026-11-11 08:00:00',
     ]],
-    'registration before application creation' => [[
-        'received_at' => '2026-11-09 08:00:00',
-    ]],
     'planning before registration' => [[
         'interview_at' => '2026-11-10 07:00:00',
     ]],
@@ -602,7 +599,7 @@ test('it rejects invalid lifecycle chronology', function (
         ->toBe(1);
 })->with([
     'before registration' => '2026-11-10 07:00:00',
-    'before application creation' => '2026-11-09 10:00:00',
+    'previous day before interview reception' => '2026-11-09 10:00:00',
     'future date' => '2026-11-11 10:00:00',
 ]);
 
@@ -939,4 +936,148 @@ test('it rolls back lifecycle changes when application synchronization fails', f
         ->toBe(1)
         ->and($interview->events()->count('*'))
         ->toBe(1);
+});
+
+test('it registers an interview received before application creation with automatic follow up', function (
+    InterviewSchedulingType $type,
+) {
+    $application = createLifecycleTestApplication();
+
+    $originalCreatedAt = $application->created_at->toDateTimeString();
+
+    $interview = registerLifecycleTestInterview($application, [
+        'scheduling_type' => $type->value,
+        'received_at' => '2026-11-09 08:00:00',
+        'interview_modality' => $type === InterviewSchedulingType::Scheduled
+            ? InterviewModality::VideoCall->value
+            : InterviewModality::Digital->value,
+        'interview_at' => '2026-11-12 10:00:00',
+        'deadline_at' => '2026-11-15 23:59:00',
+    ]);
+
+    $history = $interview->history()->sole();
+    $event = $interview->events()->sole();
+
+    $expectedPlanningDate = $type === InterviewSchedulingType::Scheduled
+        ? '2026-11-12'
+        : '2026-11-15';
+
+    expect($interview->received_at?->toDateTimeString())
+        ->toBe('2026-11-09 08:00:00')
+        ->and($interview->created_at?->toDateTimeString())
+        ->toBe('2026-11-10 10:00:00')
+        ->and($history->type)
+        ->toBe(InterviewEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-11-09 08:00:00')
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-11-09 08:00:00')
+        ->and($event->interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->refresh()->created_at->toDateTimeString())
+        ->toBe($originalCreatedAt)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($expectedPlanningDate);
+})->with([
+    InterviewSchedulingType::Scheduled,
+    InterviewSchedulingType::Asynchronous,
+]);
+
+test('it preserves independent follow up when registering an interview received before application creation', function () {
+    $application = createLifecycleTestApplication();
+
+    $application->forceFill([
+        'next_step' => 'Review recruiter information',
+        'next_action_at' => '2026-11-14',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $interview = registerLifecycleTestInterview($application, [
+        'received_at' => '2026-11-09 08:00:00',
+    ]);
+
+    expect($interview->received_at?->toDateTimeString())
+        ->toBe('2026-11-09 08:00:00')
+        ->and($interview->history()->count('*'))
+        ->toBe(1)
+        ->and($interview->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it preserves newer application activity when registering an interview received before application creation', function () {
+    $application = createLifecycleTestApplication();
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Newer application activity',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $interview = registerLifecycleTestInterview($application, [
+        'received_at' => '2026-11-09 08:00:00',
+    ]);
+
+    expect($interview->received_at?->toDateTimeString())
+        ->toBe('2026-11-09 08:00:00')
+        ->and($interview->history()->count('*'))
+        ->toBe(1)
+        ->and($interview->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->follow_up_interview_id)
+        ->toBeNull();
+});
+
+test('it records interview lifecycle transitions before application creation', function () {
+    $application = createLifecycleTestApplication();
+    $service = app(InterviewLifecycleService::class);
+
+    $interview = registerLifecycleTestInterview($application, [
+        'received_at' => '2026-11-09 08:00:00',
+        'interview_at' => '2026-11-09 10:00:00',
+    ]);
+
+    $interview = $service->start(
+        $interview,
+        '2026-11-09 10:00:00',
+    );
+
+    $interview = $service->complete(
+        $interview,
+        '2026-11-09 11:00:00',
+    );
+
+    expect($interview->status)
+        ->toBe(InterviewStatus::Completed)
+        ->and($interview->started_at?->toDateTimeString())
+        ->toBe('2026-11-09 10:00:00')
+        ->and($interview->finished_at?->toDateTimeString())
+        ->toBe('2026-11-09 11:00:00')
+        ->and($interview->history()->count('*'))
+        ->toBe(3)
+        ->and($interview->history()->orderBy('occurred_at')->get()
+            ->map(fn (InterviewEvent $event): string => $event->occurred_at->toDateTimeString())
+            ->all())
+        ->toBe([
+            '2026-11-09 08:00:00',
+            '2026-11-09 10:00:00',
+            '2026-11-09 11:00:00',
+        ])
+        ->and($interview->events()->where(
+            'type',
+            JobApplicationEventType::InterviewCompleted->value,
+        )->sole()->occurred_at->toDateTimeString())
+        ->toBe('2026-11-09 11:00:00')
+        ->and($application->refresh()->created_at->toDateTimeString())
+        ->toBe('2026-11-10 10:00:00');
 });

@@ -1773,3 +1773,136 @@ test('it releases interview follow-up ownership when an independent event change
         ->and($application->next_action_at?->toDateString())
         ->toBe('2026-08-25');
 });
+
+test('it preserves application attributes when creating an event before application creation', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Registration Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review job offer',
+        'next_action_at' => '2026-08-05',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => '2026-07-31 10:00:00',
+        'title' => 'Initial recruiter contact',
+        'body' => 'Initial contact before identifying the job offer.',
+    ]);
+
+    expect($event->refresh()->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it does not synchronize historical transitions before application creation', function (
+    ApplicationStatus $destination,
+) {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Transition Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review job offer',
+        'next_action_at' => '2026-08-05',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-07-31 10:00:00',
+        'title' => 'Historical transition',
+        'status_to' => $destination,
+        'next_action_at' => '2026-08-10',
+    ]);
+
+    expect($event->refresh()->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBe($destination)
+        ->and($event->next_action_at?->toDateString())
+        ->toBe('2026-08-10')
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    ApplicationStatus::Sent,
+    ApplicationStatus::Interview,
+    ApplicationStatus::TechnicalTest,
+    ApplicationStatus::Rejected,
+    ApplicationStatus::Hired,
+]);
+
+test('it allows moving an existing event before application creation', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Event Editing Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+        'next_step' => 'Review job offer',
+        'next_action_at' => '2026-08-05',
+    ]);
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => now(),
+        'title' => 'Initial recruiter contact',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalCreatedAt = $event->created_at->toDateTimeString();
+
+    $event->forceFill([
+        'occurred_at' => '2026-07-31 10:00:00',
+        'body' => 'Corrected communication date.',
+    ])->save();
+
+    expect($event->refresh()->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe($originalCreatedAt)
+        ->and($event->body)
+        ->toBe('Corrected communication date.')
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it preserves interview follow-up ownership when creating an event before application creation', function () {
+    $application = JobApplication::query()->create([
+        'company_id' => companyId('Historical Automatic Follow Up Company'),
+        'job_title' => 'Backend Developer',
+        'status' => ApplicationStatus::Responded,
+    ]);
+
+    $interview = app(InterviewLifecycleService::class)->register($application, [
+        'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+        'interview_modality' => InterviewModality::Phone->value,
+        'interview_type' => InterviewType::Hr->value,
+        'interview_at' => '2026-08-06 10:30:00',
+    ]);
+
+    expect($application->refresh()->follow_up_interview_id)
+        ->toBe($interview->getKey());
+
+    $originalAttributes = $application->getAttributes();
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-07-31 10:00:00',
+        'title' => 'Historical follow-up',
+        'status_to' => ApplicationStatus::Sent,
+        'next_action_at' => '2026-08-25',
+    ]);
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interview->getKey());
+});

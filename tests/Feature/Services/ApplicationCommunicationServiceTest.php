@@ -6,6 +6,10 @@ use App\Enums\InterviewResult;
 use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentResult;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Models\JobApplication;
 use App\Services\ApplicationCommunicationService;
 use Illuminate\Database\QueryException;
@@ -187,10 +191,6 @@ test('it accepts an effective time earlier on the application creation day', fun
 });
 
 dataset('invalid communication dates', [
-    'before application creation day' => [
-        '2026-07-31 23:59:59',
-        'job-application-events.validation.occurred_at_min_date',
-    ],
     'future date and time' => [
         '2026-08-01 09:00:01',
         'job-applications.validation.communication_occurred_at_max_date',
@@ -1139,3 +1139,204 @@ test('it preserves interview follow up ownership when communication event persis
         );
     }
 });
+
+test('it registers communications before application creation without changing the current application', function (
+    JobApplicationEventType $type,
+) {
+    $application = createCommunicationApplication(
+        ApplicationStatus::Responded,
+    );
+
+    $service = app(ApplicationCommunicationService::class);
+    $occurredAt = Carbon::parse('2026-07-31 10:00:00');
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    expect($service->isHistorical($application, $occurredAt))
+        ->toBeTrue()
+        ->and($service->canUpdateFollowUp($application, $occurredAt))
+        ->toBeFalse();
+
+    $event = $service->register(
+        $application,
+        communicationData($application, [
+            'communication_type' => $type->value,
+            'occurred_at' => $occurredAt->toDateTimeString(),
+            'next_step' => 'Historical next step',
+            'next_action_at' => '2026-08-10',
+            'follow_up_snapshot' => null,
+        ]),
+    );
+
+    expect($event->refresh()->type)
+        ->toBe($type)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with('unified communication types');
+
+test('it resolves a known historical source status for communications before application creation', function () {
+    $application = createCommunicationApplication(
+        ApplicationStatus::Responded,
+    );
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-07-30 10:00:00',
+        'title' => 'Historical application status',
+        'status_to' => ApplicationStatus::Sent,
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $event = app(ApplicationCommunicationService::class)->register(
+        $application,
+        communicationData($application, [
+            'occurred_at' => '2026-07-31 10:00:00',
+        ]),
+    );
+
+    expect($event->refresh()->status_from)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects explicit status changes for communications before application creation', function () {
+    $application = createCommunicationApplication();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $eventCount = $application->events()->count('*');
+
+    try {
+        app(ApplicationCommunicationService::class)->register(
+            $application,
+            communicationData($application, [
+                'occurred_at' => '2026-07-31 10:00:00',
+                'status_to' => ApplicationStatus::Responded->value,
+            ]),
+        );
+
+        $this->fail('Expected a validation exception.');
+    } catch (ValidationException $exception) {
+        expect($exception->errors())->toBe([
+            'status_to' => [
+                __('job-applications.validation.communication_status_change_not_allowed'),
+            ],
+        ]);
+    }
+
+    expect($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount);
+});
+
+test('it preserves interview follow up ownership for communications before application creation', function () {
+    $application = createCommunicationApplicationWithInterviewFollowUp();
+    $service = app(ApplicationCommunicationService::class);
+
+    $originalAttributes = $application->getAttributes();
+    $interviewId = $application->follow_up_interview_id;
+
+    expect($interviewId)->not->toBeNull();
+
+    $event = $service->register(
+        $application,
+        communicationData($application, [
+            'occurred_at' => '2026-07-31 10:00:00',
+            'next_step' => 'Historical next step',
+            'next_action_at' => '2026-08-10',
+            'follow_up_snapshot' => null,
+        ]),
+    );
+
+    expect($event->refresh()->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interviewId);
+});
+
+test('it preserves technical assessment follow up ownership when registering a communication before application creation', function (
+    JobApplicationEventType $type,
+) {
+    $application = createCommunicationApplication(
+        ApplicationStatus::TechnicalTest,
+    );
+
+    $assessment = $application->technicalAssessments()->create([
+        'test_type' => TechnicalAssessmentType::AtHome,
+        'direction' => TechnicalAssessmentDirection::Received,
+        'status' => TechnicalAssessmentStatus::Pending,
+        'result' => TechnicalAssessmentResult::Pending,
+        'received_at' => now(),
+        'deadline_at' => '2026-08-15 23:59:00',
+    ]);
+
+    $application->saveTechnicalAssessmentFollowUp(
+        $assessment,
+        ApplicationStatus::TechnicalTest,
+        ApplicationStatus::TechnicalTest->nextStep(),
+        '2026-08-15',
+    );
+
+    $application->refresh();
+
+    $service = app(ApplicationCommunicationService::class);
+
+    $originalAttributes = $application->getAttributes();
+    $originalAssessmentAttributes = $assessment->refresh()->getAttributes();
+    $originalSnapshot = $service->followUpSnapshot($application);
+    $eventCount = $application->events()->count('*');
+
+    $event = $service->register(
+        $application,
+        communicationData($application, [
+            'communication_type' => $type->value,
+            'occurred_at' => '2026-07-31 10:00:00',
+            'next_step' => 'Historical communication follow up',
+            'next_action_at' => '2026-08-10',
+        ]),
+    );
+
+    expect($event->refresh()->type)
+        ->toBe($type)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($assessment->refresh()->getAttributes())
+        ->toBe($originalAssessmentAttributes)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->hasAutomaticFollowUp())
+        ->toBeTrue()
+        ->and($service->followUpSnapshot($application))
+        ->toBe($originalSnapshot)
+        ->and($application->events()->count('*'))
+        ->toBe($eventCount + 1);
+})->with('unified communication types');

@@ -95,6 +95,6 @@ return [
         'action_not_allowed' => 'This action is not allowed for the current status or scheduling type.',
         'final_result_required' => 'A final result must be selected.',
         'comment_required' => 'A comment must be entered.',
-        'invalid_chronology' => 'The specified date does not respect the chronology of the interview or job application.',
+        'invalid_chronology' => 'The specified date does not respect the permitted interview chronology.',
     ],
 ];
