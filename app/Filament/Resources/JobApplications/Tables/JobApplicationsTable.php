@@ -275,7 +275,6 @@ class JobApplicationsTable
                                         ->label(__('job-application-events.fields.occurred_at'))
                                         ->helperText(__('job-applications.quick_actions.helpers.communication_occurred_at'))
                                         ->seconds(false)
-                                        ->minDate(fn () => $record->created_at?->copy()->startOfDay())
                                         ->maxDate(fn () => now())
                                         ->live()
                                         ->afterStateUpdated(function (Get $get, Set $set) use ($record): void {

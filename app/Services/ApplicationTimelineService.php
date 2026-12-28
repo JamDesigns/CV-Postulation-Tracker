@@ -15,6 +15,28 @@ use Illuminate\Support\Collection;
 
 class ApplicationTimelineService
 {
+    public function isHistorical(
+        JobApplication $application,
+        CarbonInterface $referenceAt,
+        ?Model $excludedRecord = null,
+    ): bool {
+        if (
+            $application->created_at !== null
+            && $referenceAt->copy()->startOfDay()->lt(
+                $application->created_at->copy()->startOfDay(),
+            )
+        ) {
+            return true;
+        }
+
+        return $this->hasNewerActivity(
+            $application,
+            $referenceAt,
+            $excludedRecord,
+            untilAt: now(),
+        );
+    }
+
     public function hasNewerActivity(
         JobApplication $application,
         CarbonInterface $referenceAt,
@@ -91,11 +113,10 @@ class ApplicationTimelineService
             return $explicitStatus;
         }
 
-        if (! $this->hasNewerActivity(
+        if (! $this->isHistorical(
             $application,
             $referenceAt,
             $excludedRecord,
-            untilAt: now(),
         )) {
             return $application->status;
         }

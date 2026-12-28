@@ -1201,3 +1201,177 @@ test('it permits bulk deletion of manual events without deleting protected resou
     expect($application->events()->whereKey($manual->getKey())->exists())->toBeFalse()
         ->and($application->events()->whereKey($protected->getKey())->exists())->toBeTrue();
 })->with('protected resource relation event types');
+
+test('it creates events before application creation through the form', function (
+    JobApplicationEventType $type,
+    ?CommunicationChannel $channel,
+) {
+    $application = createEventRelationManagerApplication();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('create')->table())
+        ->fillForm([
+            'occurred_at' => '2026-12-14 10:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => null,
+        ])
+        ->fillForm([
+            'type' => $type->value,
+            'title' => 'Historical application activity',
+            'communication_channel' => $channel?->value,
+            'status_to' => ApplicationStatus::Sent->value,
+            'next_action_at' => '2026-12-20',
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe($type)
+        ->and($event->communication_channel)
+        ->toBe($channel)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-14 10:00:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe('2026-12-15 10:00:00')
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    'manual note' => [
+        JobApplicationEventType::ManualNote,
+        null,
+    ],
+    'communication sent' => [
+        JobApplicationEventType::CommunicationSent,
+        CommunicationChannel::Email,
+    ],
+    'communication received' => [
+        JobApplicationEventType::CommunicationReceived,
+        CommunicationChannel::Linkedin,
+    ],
+    'inquiry sent' => [
+        JobApplicationEventType::InquirySent,
+        CommunicationChannel::Email,
+    ],
+    'response received' => [
+        JobApplicationEventType::ResponseReceived,
+        CommunicationChannel::Linkedin,
+    ],
+    'follow up sent' => [
+        JobApplicationEventType::FollowUpSent,
+        CommunicationChannel::Email,
+    ],
+]);
+
+test('it allows moving an existing event before application creation through the form', function () {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::CommunicationReceived,
+        'communication_channel' => CommunicationChannel::Linkedin,
+        'occurred_at' => now(),
+        'title' => 'Initial recruiter contact',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalCreatedAt = $event->created_at->toDateTimeString();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->mountAction(TestAction::make('edit')->table($event))
+        ->fillForm([
+            'occurred_at' => '2026-12-14 10:00:00',
+        ])
+        ->assertActionDataSet([
+            'status_from' => null,
+        ])
+        ->callMountedAction()
+        ->assertHasNoFormErrors();
+
+    expect($event->refresh()->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-14 10:00:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe($originalCreatedAt)
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it rejects future effective dates when creating an event through the form', function (
+    string $occurredAt,
+) {
+    $application = createEventRelationManagerApplication();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'type' => JobApplicationEventType::ManualNote->value,
+                'occurred_at' => $occurredAt,
+                'title' => 'Invalid future event',
+            ],
+        )
+        ->assertHasFormErrors(['occurred_at']);
+
+    expect($application->events()->count('*'))
+        ->toBe(0)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    'future time on the same day' => '2026-12-15 11:00:00',
+    'future day' => '2026-12-16 10:00:00',
+]);
+
+test('it rejects future effective dates when editing an event through the form', function (
+    string $occurredAt,
+) {
+    $application = createEventRelationManagerApplication();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Existing application event',
+    ]);
+
+    $originalEventAttributes = $event->refresh()->getAttributes();
+    $originalApplicationAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(EventsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => EditJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('edit')->table($event),
+            data: [
+                'occurred_at' => $occurredAt,
+            ],
+        )
+        ->assertHasFormErrors(['occurred_at']);
+
+    expect($event->refresh()->getAttributes())
+        ->toBe($originalEventAttributes)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalApplicationAttributes);
+})->with([
+    'future time on the same day' => '2026-12-15 11:00:00',
+    'future day' => '2026-12-16 10:00:00',
+]);

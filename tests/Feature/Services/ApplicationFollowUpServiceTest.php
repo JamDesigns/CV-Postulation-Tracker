@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewModality;
 use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
@@ -12,6 +13,8 @@ use App\Models\Interview;
 use App\Models\JobApplication;
 use App\Models\TechnicalAssessment;
 use App\Services\ApplicationFollowUpService;
+use App\Services\InterviewLifecycleService;
+use App\Services\TechnicalAssessmentLifecycleService;
 use Illuminate\Support\Carbon;
 
 beforeEach(function (): void {
@@ -1064,3 +1067,59 @@ test('it does not generate events while assigning transferring or releasing foll
         ->and($assessment->history()->count('*'))
         ->toBe(0);
 });
+
+test('it preserves automatic follow up ownership when another resource is registered retrospectively', function (
+    string $ownerType,
+) {
+    $application = createSharedFollowUpApplication();
+
+    $owner = createSharedFollowUpResource(
+        $application,
+        $ownerType,
+    );
+
+    $service = app(ApplicationFollowUpService::class);
+
+    expect($service->assignPlanningFollowUp($application, $owner))
+        ->toBeTrue();
+
+    assertSharedFollowUpOwner($application, $owner);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+    $originalOwnerAttributes = $owner->refresh()->getAttributes();
+
+    if ($ownerType === 'interview') {
+        $resource = app(TechnicalAssessmentLifecycleService::class)
+            ->register($application, [
+                'test_type' => TechnicalAssessmentType::AtHome->value,
+                'direction' => TechnicalAssessmentDirection::Received->value,
+                'received_at' => '2026-08-09 09:00:00',
+                'deadline_at' => '2026-08-18 23:59:00',
+            ]);
+    } else {
+        $resource = app(InterviewLifecycleService::class)
+            ->register($application, [
+                'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+                'interview_type' => InterviewType::Hr->value,
+                'interview_modality' => InterviewModality::VideoCall->value,
+                'received_at' => '2026-08-09 09:00:00',
+                'interview_at' => '2026-08-18 10:00:00',
+            ]);
+    }
+
+    expect($resource->received_at?->toDateTimeString())
+        ->toBe('2026-08-09 09:00:00')
+        ->and($resource->history()->count('*'))
+        ->toBe(1)
+        ->and($resource->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($owner->refresh()->getAttributes())
+        ->toBe($originalOwnerAttributes);
+
+    assertSharedFollowUpOwner($application, $owner);
+
+    expect($service->ownsFollowUp($application, $resource))
+        ->toBeFalse();
+})->with('shared follow-up resource types');

@@ -58,7 +58,7 @@ return [
     ],
 
     'validation' => [
-        'occurred_at_min_date' => 'La date de l’événement ne peut pas être antérieure à la date de création de la candidature.',
+        'occurred_at_min_date' => 'Cette action ne peut pas être exécutée, car la date actuelle est antérieure à la date de création de la candidature.',
         'legacy_status_not_allowed' => 'Il est interdit d’attribuer un statut de destination obsolète à un événement.',
         'interview_not_attached_to_application' => 'L’entretien sélectionné n’appartient pas à cette candidature.',
         'communication_channel_required' => 'Le canal de communication est obligatoire pour ce type d’événement.',

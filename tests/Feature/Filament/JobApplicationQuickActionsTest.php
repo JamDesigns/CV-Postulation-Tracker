@@ -10,6 +10,11 @@ use App\Enums\InterviewSchedulingType;
 use App\Enums\InterviewStatus;
 use App\Enums\InterviewType;
 use App\Enums\JobApplicationEventType;
+use App\Enums\TechnicalAssessmentDirection;
+use App\Enums\TechnicalAssessmentEventType;
+use App\Enums\TechnicalAssessmentModality;
+use App\Enums\TechnicalAssessmentStatus;
+use App\Enums\TechnicalAssessmentType;
 use App\Filament\Resources\JobApplications\Pages\ListJobApplications;
 use App\Models\Contact;
 use App\Models\CvVersion;
@@ -867,9 +872,7 @@ test('communication quick actions reject contacts not attached to the applicatio
         ->toBeTrue();
 })->with('quick actions with communication contacts');
 
-test('quick actions roll back changes when the event date precedes application creation', function (
-    string $actionName,
-) {
+test('mark as technical test rolls back changes when the current date precedes application creation', function () {
     $application = createQuickActionApplication(
         'Invalid Quick Action Event Date Company',
         ApplicationStatus::Sent,
@@ -886,8 +889,8 @@ test('quick actions roll back changes when the event date precedes application c
 
     $component = Livewire::test(ListJobApplications::class)
         ->callAction(
-            TestAction::make($actionName)->table($application),
-            data: transactionalQuickActionData($actionName),
+            TestAction::make('markAsTechnicalTest')->table($application),
+            data: transactionalQuickActionData('markAsTechnicalTest'),
         );
 
     $component->assertHasErrors(['occurred_at']);
@@ -903,10 +906,7 @@ test('quick actions roll back changes when the event date precedes application c
         ->toBe($originalAttributes)
         ->and($application->events()->count('*'))
         ->toBe(0);
-})->with([
-    'registerCommunication',
-    'markAsTechnicalTest',
-]);
+});
 
 test('register communication defaults to received without selecting a channel or destination status', function () {
     $application = createQuickActionApplication(
@@ -1465,3 +1465,268 @@ test('register interview rolls back all changes when general event insertion fai
         withExceptionHandling();
     }
 });
+
+test('register communication accepts effective dates before application creation', function (
+    JobApplicationEventType $type,
+) {
+    $application = createQuickActionApplication(
+        'Historical Communication Registration Company',
+        ApplicationStatus::Responded,
+    );
+
+    $application->forceFill([
+        'next_step' => 'Review job offer',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerCommunication')->table($application),
+            data: [
+                'communication_type' => $type->value,
+                'communication_channel' => CommunicationChannel::Linkedin->value,
+                'communication_detail' => 'Communication before application registration.',
+                'occurred_at' => '2026-09-12 11:25:00',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $event = $application->events()->sole();
+
+    expect($event->type)
+        ->toBe($type)
+        ->and($event->communication_channel)
+        ->toBe(CommunicationChannel::Linkedin)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 11:25:00')
+        ->and($event->created_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00')
+        ->and($event->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBeNull()
+        ->and($event->next_action_at)
+        ->toBeNull()
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+})->with([
+    JobApplicationEventType::CommunicationReceived,
+    JobApplicationEventType::CommunicationSent,
+    JobApplicationEventType::InquirySent,
+    JobApplicationEventType::ResponseReceived,
+    JobApplicationEventType::FollowUpSent,
+]);
+
+test('register communication updates follow up visibility according to the effective date', function () {
+    $application = createQuickActionApplication(
+        'Historical Communication Visibility Company',
+        ApplicationStatus::Sent,
+    );
+
+    Livewire::test(ListJobApplications::class)
+        ->mountAction(
+            TestAction::make('registerCommunication')->table($application),
+        )
+        ->assertFormFieldIsVisible('status_to')
+        ->assertFormFieldIsVisible('next_step')
+        ->assertFormFieldIsVisible('next_action_at')
+        ->fillForm([
+            'status_to' => ApplicationStatus::Responded->value,
+        ])
+        ->fillForm([
+            'occurred_at' => '2026-09-12 10:00:00',
+        ])
+        ->assertFormFieldIsHidden('status_to')
+        ->assertFormFieldIsHidden('next_step')
+        ->assertFormFieldIsHidden('next_action_at')
+        ->assertActionDataSet([
+            'status_to' => null,
+        ])
+        ->fillForm([
+            'occurred_at' => '2026-09-13 10:00:00',
+        ])
+        ->assertFormFieldIsVisible('status_to')
+        ->assertFormFieldIsVisible('next_step')
+        ->assertFormFieldIsVisible('next_action_at');
+});
+
+test('register communication preserves recruiter messages received before identifying the job offer', function () {
+    $application = createQuickActionApplication(
+        'Recruiter Offer Identification Company',
+        ApplicationStatus::Responded,
+    );
+
+    $application->forceFill([
+        'next_step' => 'Review identified job offer',
+        'next_action_at' => '2026-09-18',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $communications = [
+        [
+            'occurred_at' => '2026-09-13 09:00:00',
+            'communication_detail' => 'Recruiter identifies the specific job offer.',
+        ],
+        [
+            'occurred_at' => '2026-09-12 15:30:00',
+            'communication_detail' => 'Initial recruiter contact without specific job offer details.',
+        ],
+    ];
+
+    foreach ($communications as $communication) {
+        Livewire::test(ListJobApplications::class)
+            ->callAction(
+                TestAction::make('registerCommunication')->table($application),
+                data: [
+                    'communication_type' => JobApplicationEventType::CommunicationReceived->value,
+                    'communication_channel' => CommunicationChannel::Linkedin->value,
+                    ...$communication,
+                ],
+            )
+            ->assertHasNoFormErrors();
+    }
+
+    $events = $application->events()
+        ->orderBy('occurred_at')
+        ->get();
+
+    expect($events)
+        ->toHaveCount(2)
+        ->and($events[0]->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 15:30:00')
+        ->and($events[0]->body)
+        ->toBe('Initial recruiter contact without specific job offer details.')
+        ->and($events[0]->status_from)
+        ->toBeNull()
+        ->and($events[1]->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-13 09:00:00')
+        ->and($events[1]->body)
+        ->toBe('Recruiter identifies the specific job offer.')
+        ->and($events[1]->status_from)
+        ->toBe(ApplicationStatus::Responded)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('register interview accepts reception before application creation', function (
+    InterviewSchedulingType $type,
+) {
+    $application = createQuickActionApplication(
+        'Historical Quick Interview Company',
+        ApplicationStatus::Responded,
+    );
+
+    $data = array_replace(quickInterviewData($type), [
+        'received_at' => '2026-09-12 09:00:00',
+    ]);
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerInterview')->table($application),
+            data: $data,
+        )
+        ->assertHasNoFormErrors();
+
+    $interview = $application->interviews()->sole();
+    $history = $interview->history()->sole();
+    $event = $application->events()->sole();
+
+    expect($interview->scheduling_type)
+        ->toBe($type)
+        ->and($interview->status)
+        ->toBe(InterviewStatus::Confirmed)
+        ->and($interview->received_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($interview->created_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00')
+        ->and($history->type)
+        ->toBe(InterviewEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($event->type)
+        ->toBe($type === InterviewSchedulingType::Scheduled
+            ? JobApplicationEventType::InterviewScheduled
+            : JobApplicationEventType::InterviewRegistered)
+        ->and($event->interview_id)
+        ->toBe($interview->getKey())
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00')
+        ->and($application->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($interview->getPlanningDate()?->toDateString());
+})->with(InterviewSchedulingType::cases());
+
+test('register technical assessment accepts reception before application creation', function (
+    TechnicalAssessmentType $type,
+) {
+    $application = createQuickActionApplication(
+        'Historical Quick Assessment Company',
+        ApplicationStatus::Responded,
+    );
+
+    $planningData = $type === TechnicalAssessmentType::Live
+        ? [
+            'modality' => TechnicalAssessmentModality::cases()[0]->value,
+            'scheduled_at' => '2026-09-22 10:00:00',
+        ]
+        : [
+            'deadline_at' => '2026-09-23 23:59:00',
+        ];
+
+    Livewire::test(ListJobApplications::class)
+        ->callAction(
+            TestAction::make('registerTechnicalAssessment')->table($application),
+            data: [
+                'test_type' => $type->value,
+                'direction' => TechnicalAssessmentDirection::Received->value,
+                'received_at' => '2026-09-12 09:00:00',
+                'source_url' => 'https://example.com/assessment',
+                'notes' => 'Assessment received before application registration.',
+                ...$planningData,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $assessment = $application->technicalAssessments()->sole();
+    $history = $assessment->history()->sole();
+    $event = $application->events()->sole();
+
+    expect($assessment->test_type)
+        ->toBe($type)
+        ->and($assessment->status)
+        ->toBe(TechnicalAssessmentStatus::Pending)
+        ->and($assessment->received_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($assessment->created_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00')
+        ->and($history->type)
+        ->toBe(TechnicalAssessmentEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($event->type)
+        ->toBe(JobApplicationEventType::TechnicalAssessmentRegistered)
+        ->and($event->technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-09-12 09:00:00')
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-09-13 10:00:00')
+        ->and($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($assessment->getPlanningDate()?->toDateString());
+})->with(TechnicalAssessmentType::cases());

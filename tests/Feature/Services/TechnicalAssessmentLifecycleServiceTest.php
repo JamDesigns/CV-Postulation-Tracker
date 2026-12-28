@@ -163,7 +163,6 @@ test('it rejects invalid registration without persisting records', function (arr
     'invalid source' => [['source_url' => 'invalid'], 'source_url'],
     'invalid delivery' => [['delivery_url' => 'invalid'], 'delivery_url'],
     'future receipt' => [['received_at' => '2026-08-02'], 'occurred_at'],
-    'receipt before application' => [['received_at' => '2026-07-31'], 'occurred_at'],
     'deadline before receipt' => [['deadline_at' => '2026-07-31'], 'deadline_at'],
     'invalid deadline' => [['deadline_at' => 'invalid'], 'deadline_at'],
 ]);
@@ -388,4 +387,224 @@ test('it rolls back completion when the general event cannot be inserted', funct
         ->and($application->refresh()->getAttributes())->toBe($applicationBefore)
         ->and($assessment->history()->count('*'))->toBe(1)
         ->and($assessment->events()->count('*'))->toBe(1);
+});
+
+test('it registers an assessment received before application creation with automatic follow up', function (
+    TechnicalAssessmentType $type,
+) {
+    $application = createAssessmentLifecycleApplication();
+
+    $originalCreatedAt = $application->created_at->toDateTimeString();
+
+    $assessment = assessmentLifecycleService()->register(
+        $application,
+        assessmentLifecycleData([
+            'test_type' => $type->value,
+            'received_at' => '2026-07-31 10:00:00',
+            'modality' => TechnicalAssessmentModality::cases()[0]->value,
+            'scheduled_at' => '2026-08-10 10:00:00',
+            'deadline_at' => '2026-08-15 23:59:00',
+        ]),
+    );
+
+    $history = $assessment->history()->sole();
+    $event = $assessment->events()->sole();
+
+    $expectedPlanningDate = $type === TechnicalAssessmentType::Live
+        ? '2026-08-10'
+        : '2026-08-15';
+
+    expect($assessment->status)
+        ->toBe(TechnicalAssessmentStatus::Pending)
+        ->and($assessment->received_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($assessment->created_at?->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($history->type)
+        ->toBe(TechnicalAssessmentEventType::Registered)
+        ->and($history->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->type)
+        ->toBe(JobApplicationEventType::TechnicalAssessmentRegistered)
+        ->and($event->occurred_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($event->technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->refresh()->created_at->toDateTimeString())
+        ->toBe($originalCreatedAt)
+        ->and($application->status)
+        ->toBe(ApplicationStatus::TechnicalTest)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($expectedPlanningDate);
+})->with(TechnicalAssessmentType::cases());
+
+test('it preserves independent follow up when registering an assessment received before application creation', function () {
+    $application = createAssessmentLifecycleApplication();
+
+    $application->forceFill([
+        'next_step' => 'Review recruiter information',
+        'next_action_at' => '2026-08-05',
+    ])->save();
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $assessment = assessmentLifecycleService()->register(
+        $application,
+        assessmentLifecycleData([
+            'received_at' => '2026-07-31 10:00:00',
+        ]),
+    );
+
+    expect($assessment->received_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($assessment->history()->count('*'))
+        ->toBe(1)
+        ->and($assessment->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes);
+});
+
+test('it preserves newer application activity when registering an assessment received before application creation', function () {
+    $application = createAssessmentLifecycleApplication();
+
+    $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => now(),
+        'title' => 'Newer application activity',
+    ]);
+
+    $originalAttributes = $application->refresh()->getAttributes();
+
+    $assessment = assessmentLifecycleService()->register(
+        $application,
+        assessmentLifecycleData([
+            'received_at' => '2026-07-31 10:00:00',
+        ]),
+    );
+
+    expect($assessment->received_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($assessment->history()->count('*'))
+        ->toBe(1)
+        ->and($assessment->events()->count('*'))
+        ->toBe(1)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull();
+});
+
+test('it records assessment lifecycle transitions before application creation', function () {
+    $application = createAssessmentLifecycleApplication();
+    $service = assessmentLifecycleService();
+
+    $assessment = $service->register(
+        $application,
+        assessmentLifecycleData([
+            'received_at' => '2026-07-30 10:00:00',
+            'deadline_at' => '2026-07-31 23:59:00',
+        ]),
+    );
+
+    $assessment = $service->start(
+        $assessment,
+        '2026-07-31 10:00:00',
+    );
+
+    $assessment = $service->complete(
+        $assessment,
+        '2026-07-31 12:00:00',
+    );
+
+    $assessment = $service->registerResult(
+        $assessment,
+        TechnicalAssessmentResult::Passed,
+        '2026-07-31 15:00:00',
+    );
+
+    expect($assessment->status)
+        ->toBe(TechnicalAssessmentStatus::Finished)
+        ->and($assessment->result)
+        ->toBe(TechnicalAssessmentResult::Passed)
+        ->and($assessment->started_at?->toDateTimeString())
+        ->toBe('2026-07-31 10:00:00')
+        ->and($assessment->finished_at?->toDateTimeString())
+        ->toBe('2026-07-31 12:00:00')
+        ->and($assessment->result_communicated_at?->toDateTimeString())
+        ->toBe('2026-07-31 15:00:00')
+        ->and($assessment->history()->count('*'))
+        ->toBe(4)
+        ->and($assessment->history()->orderBy('occurred_at')->get()
+            ->map(fn ($event): string => $event->occurred_at->toDateTimeString())
+            ->all())
+        ->toBe([
+            '2026-07-30 10:00:00',
+            '2026-07-31 10:00:00',
+            '2026-07-31 12:00:00',
+            '2026-07-31 15:00:00',
+        ])
+        ->and($assessment->events()->count('*'))
+        ->toBe(3)
+        ->and($assessment->events()->where(
+            'type',
+            JobApplicationEventType::TechnicalAssessmentResultReceived->value,
+        )->sole()->occurred_at->toDateTimeString())
+        ->toBe('2026-07-31 15:00:00')
+        ->and($application->refresh()->created_at->toDateTimeString())
+        ->toBe('2026-08-01 09:00:00')
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull();
+});
+
+test('it preserves assessment follow up ownership when creating an event before application creation', function () {
+    $application = createAssessmentLifecycleApplication();
+
+    $assessment = assessmentLifecycleService()->register(
+        $application,
+        assessmentLifecycleData(),
+    );
+
+    expect($application->refresh()->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey());
+
+    $originalAttributes = $application->getAttributes();
+
+    $event = $application->events()->create([
+        'type' => JobApplicationEventType::ManualNote,
+        'occurred_at' => '2026-07-31 10:00:00',
+        'title' => 'Historical application activity',
+        'status_to' => ApplicationStatus::Sent,
+        'next_action_at' => '2026-08-05',
+    ]);
+
+    expect($event->refresh()->status_from)
+        ->toBeNull()
+        ->and($event->status_to)
+        ->toBe(ApplicationStatus::Sent)
+        ->and($application->refresh()->getAttributes())
+        ->toBe($originalAttributes)
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBe($assessment->getKey())
+        ->and($application->follow_up_interview_id)
+        ->toBeNull();
+});
+
+test('it rejects lifecycle operations preceding a historical assessment receipt', function () {
+    $assessment = registerLifecycleAssessment([
+        'received_at' => '2026-07-31 10:00:00',
+    ]);
+
+    assertAssessmentLifecycleUnchanged(
+        $assessment,
+        fn () => assessmentLifecycleService()->start(
+            $assessment,
+            '2026-07-31 09:00:00',
+        ),
+        'occurred_at',
+    );
 });

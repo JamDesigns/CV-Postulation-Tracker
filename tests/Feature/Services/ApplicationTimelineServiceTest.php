@@ -29,11 +29,17 @@ afterEach(function (): void {
 function createTimelineApplication(
     ApplicationStatus $status = ApplicationStatus::Responded,
 ): JobApplication {
-    return JobApplication::query()->create([
+    $application = JobApplication::query()->create([
         'company_id' => companyId('Timeline Test Company'),
         'job_title' => 'Full Stack Developer',
         'status' => $status,
     ]);
+
+    $application->forceFill([
+        'created_at' => '2026-12-01 08:00:00',
+    ])->saveQuietly();
+
+    return $application;
 }
 
 function createTimelineEvent(
@@ -1329,4 +1335,101 @@ test('it ignores legacy cancelled assessments without effective lifecycle record
         ->toBeFalse()
         ->and($timeline->previousStatus($application, Carbon::parse('2026-12-07 10:00:00')))
         ->toBeNull();
+});
+
+test('it classifies activity relative to application creation day', function (
+    string $referenceAt,
+    bool $expected,
+) {
+    $application = createTimelineApplication();
+
+    $application->forceFill([
+        'created_at' => '2026-12-05 10:00:00',
+    ])->saveQuietly();
+
+    expect((new ApplicationTimelineService)->isHistorical(
+        $application,
+        Carbon::parse($referenceAt),
+    ))->toBe($expected);
+})->with([
+    'previous day' => ['2026-12-04 23:59:59', true],
+    'same day before creation' => ['2026-12-05 08:00:00', false],
+    'exact creation time' => ['2026-12-05 10:00:00', false],
+    'same day after creation' => ['2026-12-05 12:00:00', false],
+    'following day' => ['2026-12-06 08:00:00', false],
+]);
+
+test('it does not treat application creation as an effective timeline activity', function () {
+    $application = createTimelineApplication();
+
+    $application->forceFill([
+        'created_at' => '2026-12-05 10:00:00',
+    ])->saveQuietly();
+
+    $service = new ApplicationTimelineService;
+    $referenceAt = Carbon::parse('2026-12-04 10:00:00');
+
+    expect($service->isHistorical($application, $referenceAt))
+        ->toBeTrue()
+        ->and($service->hasNewerActivity($application, $referenceAt))
+        ->toBeFalse()
+        ->and($service->previousStatus($application, $referenceAt))
+        ->toBeNull();
+});
+
+test('it does not infer the current status for activity before application creation', function () {
+    $application = createTimelineApplication(
+        ApplicationStatus::Responded,
+    );
+
+    $application->forceFill([
+        'created_at' => '2026-12-05 10:00:00',
+    ])->saveQuietly();
+
+    expect((new ApplicationTimelineService)->resolveStatusFrom(
+        $application,
+        Carbon::parse('2026-12-04 10:00:00'),
+    ))->toBeNull();
+});
+
+test('it resolves a known historical status before application creation', function () {
+    $application = createTimelineApplication(
+        ApplicationStatus::Responded,
+    );
+
+    $application->forceFill([
+        'created_at' => '2026-12-05 10:00:00',
+    ])->saveQuietly();
+
+    createTimelineEvent(
+        $application,
+        '2026-12-03 10:00:00',
+        ApplicationStatus::Sent,
+    );
+
+    expect((new ApplicationTimelineService)->resolveStatusFrom(
+        $application,
+        Carbon::parse('2026-12-04 10:00:00'),
+    ))->toBe(ApplicationStatus::Sent);
+});
+
+test('it classifies activity as historical when newer effective activity exists', function () {
+    $application = createTimelineApplication();
+
+    $event = createTimelineEvent(
+        $application,
+        '2026-12-06 10:00:00',
+    );
+
+    $service = new ApplicationTimelineService;
+    $referenceAt = Carbon::parse('2026-12-05 10:00:00');
+
+    expect($service->isHistorical($application, $referenceAt))
+        ->toBeTrue()
+        ->and($service->isHistorical(
+            $application,
+            $referenceAt,
+            excludedRecord: $event,
+        ))
+        ->toBeFalse();
 });

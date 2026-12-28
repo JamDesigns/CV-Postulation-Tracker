@@ -58,7 +58,7 @@ return [
     ],
 
     'validation' => [
-        'occurred_at_min_date' => 'La fecha del evento no puede ser anterior a la fecha de creación de la postulación.',
+        'occurred_at_min_date' => 'No se puede ejecutar esta acción porque la fecha actual es anterior a la fecha de creación de la postulación.',
         'legacy_status_not_allowed' => 'No se permite asignar un estado de destino obsoleto a un evento.',
         'interview_not_attached_to_application' => 'La entrevista seleccionada no pertenece a esta postulación.',
         'communication_channel_required' => 'El canal de comunicación es obligatorio para este tipo de evento.',

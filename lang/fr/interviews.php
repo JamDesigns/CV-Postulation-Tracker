@@ -95,6 +95,6 @@ return [
         'action_not_allowed' => 'Cette action n’est pas autorisée pour le statut ou le type de planification actuel.',
         'final_result_required' => 'Un résultat définitif doit être sélectionné.',
         'comment_required' => 'Un commentaire doit être saisi.',
-        'invalid_chronology' => 'La date indiquée ne respecte pas la chronologie de l’entretien ou de la candidature.',
+        'invalid_chronology' => 'La date indiquée ne respecte pas la chronologie autorisée de l’entretien.',
     ],
 ];

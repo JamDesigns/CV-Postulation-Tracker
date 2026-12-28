@@ -59,21 +59,6 @@ class JobApplicationEvent extends Model
                 ]);
             }
 
-            $jobApplication = $event->jobApplication;
-
-            if (
-                $jobApplication !== null
-                && $jobApplication->created_at !== null
-                && $event->occurred_at !== null
-                && $event->occurred_at->copy()->startOfDay()->lt(
-                    $jobApplication->created_at->copy()->startOfDay()
-                )
-            ) {
-                throw ValidationException::withMessages([
-                    'occurred_at' => __('job-application-events.validation.occurred_at_min_date'),
-                ]);
-            }
-
             $event->validateResourceAssociations();
 
             if (blank($event->contact_id)) {
@@ -146,11 +131,10 @@ class JobApplicationEvent extends Model
 
             $timeline = app(ApplicationTimelineService::class);
 
-            if ($timeline->hasNewerActivity(
+            if ($timeline->isHistorical(
                 $jobApplication,
                 $event->occurred_at,
                 $event,
-                untilAt: now(),
             )) {
                 return;
             }

@@ -443,3 +443,110 @@ test('deleting an interview removes its specific history but preserves applicati
         ->and($application->next_action_at?->toDateString())
         ->toBe($originalNextActionAt);
 });
+
+test('creating an interview from an application accepts reception before application creation', function (
+    InterviewSchedulingType $schedulingType,
+) {
+    $application = createInterviewRelationApplication();
+
+    $planningData = $schedulingType === InterviewSchedulingType::Scheduled
+        ? [
+            'interview_modality' => InterviewModality::VideoCall->value,
+            'interview_at' => '2026-12-15 11:00:00',
+        ]
+        : [
+            'interview_modality' => InterviewModality::Digital->value,
+            'deadline_at' => '2026-12-18 23:59:00',
+        ];
+
+    Livewire::test(InterviewsRelationManager::class, [
+        'ownerRecord' => $application,
+        'pageClass' => ViewJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('create')->table(),
+            data: [
+                'scheduling_type' => $schedulingType->value,
+                'interview_type' => InterviewType::Hr->value,
+                'received_at' => '2026-12-09 09:30:00',
+                ...$planningData,
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    $interview = $application->interviews()->sole();
+
+    $expectedPlanningDate = $schedulingType === InterviewSchedulingType::Scheduled
+        ? '2026-12-15'
+        : '2026-12-18';
+
+    expect($interview->scheduling_type)
+        ->toBe($schedulingType)
+        ->and($interview->status)
+        ->toBe(InterviewStatus::Confirmed)
+        ->and($interview->received_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:30:00')
+        ->and($interview->created_at?->toDateTimeString())
+        ->toBe('2026-12-10 10:00:00')
+        ->and($interview->history()->sole()->type)
+        ->toBe(InterviewEventType::Registered)
+        ->and($interview->history()->sole()->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:30:00')
+        ->and($interview->events()->sole()->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-09 09:30:00')
+        ->and($application->refresh()->status)
+        ->toBe(ApplicationStatus::Interview)
+        ->and($application->follow_up_interview_id)
+        ->toBe($interview->getKey())
+        ->and($application->follow_up_technical_assessment_id)
+        ->toBeNull()
+        ->and($application->next_action_at?->toDateString())
+        ->toBe($expectedPlanningDate);
+})->with([
+    InterviewSchedulingType::Scheduled,
+    InterviewSchedulingType::Asynchronous,
+]);
+
+test('completing an interview from an application accepts dates before application creation', function () {
+    $application = createInterviewRelationApplication();
+
+    $interview = app(InterviewLifecycleService::class)->register(
+        $application,
+        [
+            'scheduling_type' => InterviewSchedulingType::Scheduled->value,
+            'interview_type' => InterviewType::Hr->value,
+            'interview_modality' => InterviewModality::VideoCall->value,
+            'received_at' => '2026-12-08 09:00:00',
+            'interview_at' => '2026-12-09 11:00:00',
+        ],
+    );
+
+    Livewire::test(InterviewsRelationManager::class, [
+        'ownerRecord' => $application->refresh(),
+        'pageClass' => ViewJobApplication::class,
+    ])
+        ->callAction(
+            TestAction::make('completeInterview')->table($interview),
+            data: [
+                'occurred_at' => '2026-12-09 11:45:00',
+                'notes' => 'Interview completed before application registration.',
+            ],
+        )
+        ->assertHasNoFormErrors();
+
+    expect($interview->refresh()->status)
+        ->toBe(InterviewStatus::Completed)
+        ->and($interview->finished_at?->toDateTimeString())
+        ->toBe('2026-12-09 11:45:00')
+        ->and($interview->history()->count('*'))
+        ->toBe(2)
+        ->and($interview->history()->where(
+            'type',
+            InterviewEventType::Completed->value,
+        )->sole()->occurred_at?->toDateTimeString())
+        ->toBe('2026-12-09 11:45:00')
+        ->and($interview->events()->count('*'))
+        ->toBe(2)
+        ->and($application->refresh()->created_at?->toDateTimeString())
+        ->toBe('2026-12-10 10:00:00');
+});
